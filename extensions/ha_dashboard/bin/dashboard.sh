@@ -369,7 +369,24 @@ do_sleep_loop() {
         fi
         if [ "${SLEEP_MODE:-rtcwake}" = "rtcwake" ] && [ -x /usr/sbin/rtcwake ] && [ -n "$_rtc_dev" ]; then
             sync
-            /usr/sbin/rtcwake -d "$_rtc_dev" -m mem -s "$_interval" >/dev/null 2>&1 || interruptible_sleep "$_interval"
+            _before_sleep="$(date +%s)"
+            /usr/sbin/rtcwake -d "$_rtc_dev" -m mem -s "$_interval" >/dev/null 2>&1
+            _rtc_rc=$?
+            _after_sleep="$(date +%s)"
+            _slept=$((_after_sleep - _before_sleep))
+            if [ "$_rtc_rc" -eq 0 ] && [ "$_interval" -ge 30 ] && [ "$_slept" -ge 2 ] && [ "$_slept" -lt $((_interval - 10)) ]; then
+                log_msg "INFO" "Manual wakeup detected (slept ${_slept}s < ${_interval}s) - switching to Interactive Dashboard"
+                trap - TERM INT EXIT
+                rm -f "$SLEEP_PID_FILE" "$SLEEP_STARTED_FILE"
+                lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
+                lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+                wait_for_wifi || true
+                do_touch
+                exit 0
+            fi
+            if [ "$_rtc_rc" -ne 0 ]; then
+                interruptible_sleep "$_interval"
+            fi
         else
             interruptible_sleep "$_interval"
         fi

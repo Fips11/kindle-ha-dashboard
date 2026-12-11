@@ -180,6 +180,14 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed(str(err)) from err
         if data.get("device_id"):
             self.device_id = str(data["device_id"]).strip().upper()
+        # If the Kindle came back online in Interactive mode (e.g. manual Power-button wakeup),
+        # mirror that back to the Sleep Mode switch so HA stays in sync.
+        if (
+            self.desired_sleep_mode
+            and data.get("dashboard_active")
+            and (time.time() - self.desired_sleep_updated_ts) > 15
+        ):
+            self.desired_sleep_mode = False
         if self.desired_sleep_settings_ts == 0:
             if data.get("sleep_dashboard_path"):
                 self.desired_sleep_dashboard = str(data["sleep_dashboard_path"]).strip()
