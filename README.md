@@ -18,7 +18,7 @@ On the Kindle (FW 5.x):
 
 In Home Assistant (2025.1 or newer):
 - A Long-Lived Access Token created under `Profile -> Security -> Long-Lived Access Tokens`, ideally for a dedicated non-admin user.
-- A dashboard with URL path `kindle-dashboard` under `Settings -> Dashboards` (or configure another `HA_DASHBOARD_PATH` later).
+- Any Lovelace dashboard (you can use the default `Overview` dashboard or create a dedicated `kindle-dashboard` under `Settings -> Dashboards`).
 - Optionally [HACS](https://hacs.xyz/) if you want to install the custom integration through the Home Assistant UI instead of copying files via SSH.
 
 ## Device Compatibility
@@ -102,7 +102,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1 -Kindle
 ./scripts/install_autostart.sh --host 192.168.1.50 --action install
 ```
 
-## Installing the Home Assistant Integration
+## Installing & Setting Up in Home Assistant
+
+### 1. Install the Integration
 
 Via HACS (as a custom repository):
 1. In Home Assistant, open `HACS -> Integrations -> Custom repositories`.
@@ -117,7 +119,33 @@ powershell -ExecutionPolicy Bypass -File .\scripts\deploy_ha_component.ps1 -HaHo
 ./scripts/deploy_ha_component.sh --host homeassistant.local --user root
 ```
 
-On the same subnet, Home Assistant discovers the Kindle via Zeroconf under `Settings -> Devices & services` (and the manual `Add integration` flow also scans mDNS to list discovered Kindles). Across a VPN or separate VLAN, pick manual entry with the Kindle IP and port `8099`.
+### 2. Connect the Kindle
+
+1. Start the touch dashboard on the Kindle (`KUAL -> HA Dashboard -> Start Touch Dashboard`).
+2. In Home Assistant, open `Settings -> Devices & services`:
+   - On the same subnet, the Kindle appears automatically under `Discovered` via mDNS (`_kindle-ha._tcp.local.`). Click `Configure` to accept it.
+   - You can also click `+ Add integration -> Kindle HA E-Ink Dashboard`. The setup dialog scans mDNS for Kindles on your LAN and lists them for selection, with a manual IP option (`port 8099`) for VPN or cross-VLAN setups.
+   - Leave `API Token (optional)` empty unless you explicitly set `API_TOKEN` in `config.sh` on the Kindle.
+
+### 3. Push Home Assistant URL, Token, and Dashboard
+
+Home Assistant can already read telemetry and control the Kindle after step 2. To let the Kindle fetch dashboards and toggle entities from Home Assistant, push a Long-Lived Access Token once (no SSH needed):
+
+1. Create a Long-Lived Access Token in Home Assistant under `Profile -> Security -> Long-Lived Access Tokens` (ideally using a dedicated non-admin user).
+2. Open `Settings -> Devices & services -> Kindle HA E-Ink Dashboard` (or click `Kindle HA E-Ink Dashboard >` at the top left of the Kindle device page) and click `Configure`.
+3. Verify the prefilled `Home Assistant URL` (the integration auto-detects the LAN IPv4 address because Kindle BusyBox cannot resolve `.local` names), paste your token, pick a dashboard from the dropdown, and keep `Activate immediately on Kindle` enabled.
+
+The token is sent straight to `/mnt/us/extensions/ha_dashboard/ha_profiles.json` on the Kindle and is never saved in Home Assistant options or logged in the HA recorder/history (which is why it lives under `Configure` rather than as a text entity on the device page). You can also trigger the same push from automations using the `kindle_ha_dashboard.push_ha_profile` action.
+
+### 4. Choose or Create a Dashboard
+
+You can switch dashboards at any time using the `Dashboard` dropdown entity on the Kindle device page (including the built-in `Overview (lovelace)` dashboard). For an E-Ink-friendly layout, creating a dedicated dashboard works best:
+
+1. Open `Settings -> Dashboards -> + Add Dashboard -> New dashboard from scratch`.
+2. Enter a title (for example `Kindle`) and URL path `kindle-dashboard`, then click `Create`.
+3. Open the new dashboard and click the edit pencil icon. Every view tab (`+`) becomes a swipeable page and top tab on the Kindle.
+4. Add cards using the supported types: `tile`, `button`, `light`, `entity`, `gauge`, `entities`, `glance`, `heading`, `history-graph`, `statistics-graph`, and `sensor` (`graph: line`). Aim for 4 to 8 tiles or 1 to 2 charts per view so everything fits cleanly without scrolling.
+5. Select the dashboard in Home Assistant (or tap `Refresh` on the Kindle) to load the changes immediately.
 
 ## 3x3 Pattern Lock
 
