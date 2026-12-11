@@ -496,7 +496,7 @@ class TestTouchDashboard(unittest.TestCase):
             )
             kinds_shown = {k for k, _r, _p in hits_shown}
             self.assertIn("toggle_controls", kinds_shown)
-            self.assertIn("exit", kinds_shown)
+            self.assertIn("menu", kinds_shown)
 
             out_hidden = os.path.join(tmp, "hidden.png")
             hits_hidden = renderer.render_view(
@@ -504,7 +504,7 @@ class TestTouchDashboard(unittest.TestCase):
             )
             kinds_hidden = {k for k, _r, _p in hits_hidden}
             self.assertIn("toggle_controls", kinds_hidden)
-            self.assertTrue(kinds_hidden.isdisjoint({"prev", "next", "refresh", "fl_minus", "fl_plus", "clients", "exit"}))
+            self.assertTrue(kinds_hidden.isdisjoint({"prev", "next", "refresh", "fl_minus", "fl_plus", "clients", "menu", "exit"}))
             with Image.open(out_hidden) as im:
                 self.assertEqual(im.size, (eink_renderer.WIDTH, eink_renderer.HEIGHT))
                 self.assertEqual(im.mode, "L")
@@ -1001,6 +1001,39 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             self.assertTrue(done_rb.is_set() and box_rb.get("ok"))
             self.assertTrue(app._pending_reboot)
             self.assertFalse(app.running)
+
+            # Verify in-app HA Dashboard Menu screen rendering and actions (HA API stays online)
+            app.running = True
+            app._pending_reboot = False
+            app._pending_sleep_handoff = False
+            for mw, mh in ((600, 800), (758, 1024)):
+                m_rend = eink_renderer.EinkDashboardRenderer(width=mw, height=mh, lang="de")
+                m_out = os.path.join(tmp, f"menu_{mw}x{mh}.png")
+                m_hits = m_rend.render_menu_screen(
+                    out_path=m_out,
+                    info={"ha_url": "http://192.0.2.88:8123", "dashboard": "pushed-dash", "ip": "192.0.2.5", "autostart": True, "show_controls": True, "lock_mode": "off"},
+                    telemetry={"batt": "80%", "fl": 10},
+                    last_action="OK",
+                )
+                with Image.open(m_out) as im:
+                    self.assertEqual(im.size, (mw, mh))
+                    self.assertEqual(im.mode, "L")
+                mkinds = {k for k, _r, _p in m_hits}
+                self.assertTrue({"menu_close", "menu_sleep", "menu_clients", "menu_toggle_lang", "menu_toggle_autostart", "menu_reboot", "menu_exit"}.issubset(mkinds))
+
+            app.hit_boxes = [("menu", (600, 924, 742, 1008), None)]
+            redraw_m, flash_m = app.handle_gesture(650, 960, 650, 960)
+            self.assertEqual((redraw_m, flash_m), (True, True))
+            self.assertTrue(app.menu_screen_active)
+
+            # HA set_view command while in menu returns directly to live dashboard
+            app.views = [{"title": "Overview", "cards": []}]
+            done_v = threading.Event()
+            box_v: dict = {}
+            app._cmd_queue.put(({"action": "set_view", "idx": 0}, done_v, box_v))
+            app._process_pending_commands()
+            self.assertTrue(done_v.is_set() and box_v.get("ok"))
+            self.assertFalse(app.menu_screen_active)
 
             # Verify HA wakeup pull: updates dashboard & interval, and switches back to interactive only on newer off timestamp
             started_file = os.path.join(tmp, "sleep_started.ts")

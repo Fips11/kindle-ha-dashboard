@@ -30,7 +30,6 @@ SLEEP_RTC_DEVICE="/dev/rtc1"
 # Autostart mode on boot: interactive | sleep
 AUTOSTART_MODE="interactive"
 FRONTLIGHT_LEVEL=""
-FALLBACK_TO_DEMO=1
 
 # Local HTTP API and mDNS announcement for Home Assistant
 API_PORT=8099

@@ -44,7 +44,7 @@ If auto-detection needs tuning on a specific model, you can override `FBINK_BIN`
 The Kindle display defaults to English (`UI_LANG="en"`) and supports switching between English (`en`) and German (`de`) at runtime:
 
 - In Home Assistant via the `Display language` (`Anzeigesprache`) select entity (`en` / `de`).
-- On the Kindle via KUAL -> `HA Dashboard` -> `Switch Language (EN/DE)`.
+- Inside the in-app `Menu` (`Options -> Language`) or KUAL -> `HA Dashboard` -> `Options` -> `Switch Language (EN/DE)`.
 - Over SSH or terminal:
 
 ```sh
@@ -92,7 +92,7 @@ When updating an already configured Kindle, pass `-KeepConfig` (PowerShell) or `
 
 If you installed over USB, you can enable the Upstart autostart service directly on the device:
 
-KUAL -> `HA Dashboard` -> `Install Autostart Service` (runs `/mnt/us/extensions/ha_dashboard/bin/install_autostart.sh install` and remounts `/` read-only immediately afterward).
+KUAL -> `HA Dashboard` -> `Options` -> `Install Autostart Service` (runs `/mnt/us/extensions/ha_dashboard/bin/install_autostart.sh install` and remounts `/` read-only immediately afterward).
 
 You can also run it remotely via SSH:
 
@@ -173,7 +173,7 @@ You can enable an Android-style 3x3 touch pattern lock (`LOCK_MODE="off"` by def
 
 Set or clear the pattern on the device or via SSH (only a salted SHA-256 hash is stored in `config.sh`):
 
-- On the Kindle in KUAL under `HA Dashboard` -> `Set Lock Pattern (3x3)`, draw the pattern twice to confirm. Use `Remove Lock Pattern` to clear it.
+- On the Kindle in KUAL under `HA Dashboard` -> `Options` -> `Set Lock Pattern (3x3)`, draw the pattern twice to confirm. Use `Remove Lock Pattern` to clear it.
 - Over SSH or terminal:
 
 ```sh
@@ -189,9 +189,14 @@ Use `LOCK_MODE` in `config.sh` or Home Assistant (`Lock mode`, `Lock timeout`, `
 
 Five wrong attempts trigger a 30-second lockout.
 
-## Clients & Switching Home Assistant
+## In-App Menu & Clients
 
-Tap `IPs` in the bottom control bar to see every IP address that has contacted the Kindle HTTP API (`:8099`) alongside your saved Home Assistant hosts.
+Tap `Menu` in the bottom control bar to open the built-in `HA Dashboard Menu` without closing the app:
+
+- Switch to `Sleep Display (Low Power)`, open `Clients & HA Hosts (IPs)`, toggle language (`EN`/`DE`), autostart, bottom control bar, or lock mode, restart the Kindle, or exit completely back to KUAL.
+- While the in-app menu is open, the local HTTP API (`:8099`), mDNS, and 60-second keepalive remain active so Home Assistant can still read telemetry and switch the Kindle straight back to a dashboard view.
+
+Tap `IPs` in the bottom control bar (or inside `Menu`) to see every IP address that has contacted the Kindle HTTP API (`:8099`) alongside your saved Home Assistant hosts.
 
 - Switch between `Blacklist` (allow all except blocked IPs, default) and `Allowlist` (only approved IPs may connect; blocked clients get HTTP `403`).
 - Tap `Block` or `Allow` next to any client IP. Changes take effect immediately and are saved to `config.sh` (`IP_FILTER_MODE`, `ALLOWED_IPS`, `BLOCKED_IPS`).

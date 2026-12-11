@@ -26,7 +26,6 @@ SLEEP_RTC_DEVICE="/dev/rtc1"
 AUTOSTART_MODE="interactive"
 FRONTLIGHT_LEVEL=""
 FRONTLIGHT_MAX=24
-FALLBACK_TO_DEMO=1
 API_PORT=8099
 MDNS_ENABLED=1
 FBINK_BIN=""
@@ -39,7 +38,6 @@ SLEEP_PID_FILE="/tmp/ha_dashboard_sleep.pid"
 SLEEP_STARTED_FILE="/tmp/ha_dashboard_sleep_started.ts"
 AUTOSTART_FLAG="${EXT_DIR}/autostart"
 IMG_FILE="/tmp/ha_dashboard.png"
-DEMO_FILE="/tmp/ha_dashboard_demo.png"
 ETAG_FILE="/tmp/ha_dashboard.etag"
 HDR_FILE="/tmp/ha_dashboard_headers.txt"
 
@@ -147,18 +145,6 @@ render_image() {
     return 0
 }
 
-do_demo() {
-    out="$("$PYTHON" "${EXT_DIR}/bin/render_demo.py" "$DEMO_FILE" 2>&1)"
-    rc=$?
-    if [ "$rc" -ne 0 ]; then
-        log_msg "ERROR" "Demo renderer failed: $out"
-        banner_msg "Demo render error"
-        return "$rc"
-    fi
-    log_msg "INFO" "$out"
-    render_image "$DEMO_FILE"
-}
-
 extract_http_code() {
     awk 'toupper($1) ~ /^HTTP\// { code=$2 } END { print code }' "$1" 2>/dev/null
 }
@@ -171,10 +157,6 @@ do_fetch() {
     target_url="${DASHBOARD_URL_OVERRIDE:-$DASHBOARD_URL}"
     if [ -z "$target_url" ]; then
         log_msg "INFO" "DASHBOARD_URL is empty"
-        if [ "${FALLBACK_TO_DEMO:-1}" = "1" ]; then
-            do_demo
-            return $?
-        fi
         banner_msg "DASHBOARD_URL not set"
         return 1
     fi
@@ -205,10 +187,6 @@ do_fetch() {
     if [ "$curl_rc" -ne 0 ]; then
         rm -f "$tmp_img"
         log_msg "WARN" "curl error (rc=$curl_rc) for $target_url"
-        if [ "${FALLBACK_TO_DEMO:-1}" = "1" ]; then
-            do_demo
-            return $?
-        fi
         banner_msg "Fetch error (curl $curl_rc)"
         return "$curl_rc"
     fi
@@ -223,10 +201,6 @@ do_fetch() {
     if [ "$http_code" != "200" ]; then
         rm -f "$tmp_img"
         log_msg "WARN" "Unexpected HTTP status $http_code from $target_url"
-        if [ "${FALLBACK_TO_DEMO:-1}" = "1" ]; then
-            do_demo
-            return $?
-        fi
         banner_msg "HTTP error $http_code"
         return 1
     fi
@@ -683,9 +657,6 @@ case "${1:-status}" in
     autostart_boot)
         do_autostart_boot
         ;;
-    demo)
-        do_demo
-        ;;
     fetch)
         do_fetch
         ;;
@@ -702,7 +673,7 @@ case "${1:-status}" in
         do_loop
         ;;
     *)
-        echo "Usage: $0 {touch|sleep_start|sleep_once|demo|fetch|start|stop|status|set_pattern|clear_pattern|set_lang|add_ha|autostart_on|autostart_off|autostart_install|autostart_uninstall}" >&2
+        echo "Usage: $0 {touch|sleep_start|sleep_once|fetch|start|stop|status|set_pattern|clear_pattern|set_lang|add_ha|autostart_on|autostart_off|autostart_install|autostart_uninstall}" >&2
         exit 2
         ;;
 esac

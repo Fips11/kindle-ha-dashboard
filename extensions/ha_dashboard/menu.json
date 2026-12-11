@@ -25,118 +25,114 @@
 					"internal": "status Start 2nd dashboard with rtcwake deep sleep"
 				},
 				{
-					"name": "Update Sleep Display Once",
-					"action": "./bin/dashboard.sh",
-					"params": "sleep_once",
-					"priority": 3,
-					"exitmenu": true,
-					"refresh": false,
-					"status": false,
-					"internal": "status Render 2nd display dashboard once"
-				},
-				{
 					"name": "Stop Dashboard",
 					"action": "./bin/dashboard.sh",
 					"params": "stop",
-					"priority": 4,
+					"priority": 3,
 					"exitmenu": false,
 					"refresh": false,
 					"status": false,
 					"internal": "status Stop running dashboard processes"
 				},
 				{
-					"name": "Show Status",
-					"action": "./bin/dashboard.sh",
-					"params": "status",
-					"priority": 5,
-					"exitmenu": false,
-					"refresh": false,
-					"status": false,
-					"internal": "status Check dashboard status"
-				},
-				{
-					"name": "Show Demo Screen",
-					"action": "./bin/dashboard.sh",
-					"params": "demo",
-					"priority": 6,
-					"exitmenu": true,
-					"refresh": false,
-					"status": false,
-					"internal": "status Render demo telemetry screen"
-				},
-				{
-					"name": "Enable Autostart",
-					"if": "\"/mnt/us/extensions/ha_dashboard/autostart\" -f!",
-					"action": "./bin/dashboard.sh",
-					"params": "autostart_on",
-					"priority": 7,
-					"exitmenu": false,
-					"refresh": true,
-					"status": false,
-					"internal": "status Enable touch dashboard autostart"
-				},
-				{
-					"name": "Disable Autostart",
-					"if": "\"/mnt/us/extensions/ha_dashboard/autostart\" -f",
-					"action": "./bin/dashboard.sh",
-					"params": "autostart_off",
-					"priority": 7,
-					"exitmenu": false,
-					"refresh": true,
-					"status": false,
-					"internal": "status Disable touch dashboard autostart"
-				},
-				{
-					"name": "Install Autostart Service",
-					"if": "\"/etc/upstart/ha-dashboard.conf\" -f!",
-					"action": "./bin/dashboard.sh",
-					"params": "autostart_install",
-					"priority": 8,
-					"exitmenu": false,
-					"refresh": true,
-					"status": false,
-					"internal": "status Install Upstart service on device"
-				},
-				{
-					"name": "Uninstall Autostart Service",
-					"if": "\"/etc/upstart/ha-dashboard.conf\" -f",
-					"action": "./bin/dashboard.sh",
-					"params": "autostart_uninstall",
-					"priority": 8,
-					"exitmenu": false,
-					"refresh": true,
-					"status": false,
-					"internal": "status Remove Upstart service"
-				},
-				{
-					"name": "Set Lock Pattern (3x3)",
-					"action": "./bin/dashboard.sh",
-					"params": "set_pattern",
-					"priority": 9,
-					"exitmenu": true,
-					"refresh": false,
-					"status": false,
-					"internal": "status Draw new 3x3 unlock pattern"
-				},
-				{
-					"name": "Remove Lock Pattern",
-					"action": "./bin/dashboard.sh",
-					"params": "clear_pattern",
-					"priority": 10,
-					"exitmenu": false,
-					"refresh": false,
-					"status": false,
-					"internal": "status Clear pattern lock"
-				},
-				{
-					"name": "Switch Language (EN/DE)",
-					"action": "./bin/dashboard.sh",
-					"params": "set_lang toggle",
-					"priority": 11,
-					"exitmenu": false,
-					"refresh": false,
-					"status": false,
-					"internal": "status Toggle UI language between EN and DE"
+					"name": "Options",
+					"priority": 4,
+					"items": [
+						{
+							"name": "Update Sleep Display Once",
+							"action": "./bin/dashboard.sh",
+							"params": "sleep_once",
+							"priority": 1,
+							"exitmenu": true,
+							"refresh": false,
+							"status": false,
+							"internal": "status Render 2nd display dashboard once"
+						},
+						{
+							"name": "Show Status",
+							"action": "./bin/dashboard.sh",
+							"params": "status",
+							"priority": 2,
+							"exitmenu": false,
+							"refresh": false,
+							"status": false,
+							"internal": "status Check dashboard status"
+						},
+						{
+							"name": "Enable Autostart",
+							"if": "\"/mnt/us/extensions/ha_dashboard/autostart\" -f!",
+							"action": "./bin/dashboard.sh",
+							"params": "autostart_on",
+							"priority": 3,
+							"exitmenu": false,
+							"refresh": true,
+							"status": false,
+							"internal": "status Enable dashboard autostart"
+						},
+						{
+							"name": "Disable Autostart",
+							"if": "\"/mnt/us/extensions/ha_dashboard/autostart\" -f",
+							"action": "./bin/dashboard.sh",
+							"params": "autostart_off",
+							"priority": 3,
+							"exitmenu": false,
+							"refresh": true,
+							"status": false,
+							"internal": "status Disable dashboard autostart"
+						},
+						{
+							"name": "Install Autostart Service",
+							"if": "\"/etc/upstart/ha-dashboard.conf\" -f!",
+							"action": "./bin/dashboard.sh",
+							"params": "autostart_install",
+							"priority": 4,
+							"exitmenu": false,
+							"refresh": true,
+							"status": false,
+							"internal": "status Install Upstart service on device"
+						},
+						{
+							"name": "Uninstall Autostart Service",
+							"if": "\"/etc/upstart/ha-dashboard.conf\" -f",
+							"action": "./bin/dashboard.sh",
+							"params": "autostart_uninstall",
+							"priority": 4,
+							"exitmenu": false,
+							"refresh": true,
+							"status": false,
+							"internal": "status Remove Upstart service"
+						},
+						{
+							"name": "Set Lock Pattern (3x3)",
+							"action": "./bin/dashboard.sh",
+							"params": "set_pattern",
+							"priority": 5,
+							"exitmenu": true,
+							"refresh": false,
+							"status": false,
+							"internal": "status Draw new 3x3 unlock pattern"
+						},
+						{
+							"name": "Remove Lock Pattern",
+							"action": "./bin/dashboard.sh",
+							"params": "clear_pattern",
+							"priority": 6,
+							"exitmenu": false,
+							"refresh": false,
+							"status": false,
+							"internal": "status Clear pattern lock"
+						},
+						{
+							"name": "Switch Language (EN/DE)",
+							"action": "./bin/dashboard.sh",
+							"params": "set_lang toggle",
+							"priority": 7,
+							"exitmenu": false,
+							"refresh": false,
+							"status": false,
+							"internal": "status Toggle UI language between EN and DE"
+						}
+					]
 				}
 			]
 		}

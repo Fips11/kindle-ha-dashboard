@@ -368,7 +368,6 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
         "MDNS_ENABLED",
         "LOCK_TIMEOUT_SEC",
         "LOG_MAX_BYTES",
-        "FALLBACK_TO_DEMO",
         "FRONTLIGHT_MAX",
         "SHOW_CONTROLS",
     }

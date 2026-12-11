@@ -143,6 +143,7 @@ class TouchDashboardApp:
         self.lockout_until = 0.0
         self.lock_feedback_msg = ""
         self.clients_screen_active = False
+        self.menu_screen_active = False
         self.profiles_path = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "ha_profiles.json")
         self.ip_filter_mode = self._normalize_ip_filter_mode(self.cfg.get("IP_FILTER_MODE", "blacklist"))
         self.allowed_ips = common.parse_ip_list(self.cfg.get("ALLOWED_IPS", ""))
@@ -442,6 +443,7 @@ class TouchDashboardApp:
         self.states = {}
         self.view_idx = 0
         self.clients_screen_active = False
+        self.menu_screen_active = False
         self.load_data(force_config=True, force_history=True)
         if target_token:
             self.last_action = i18n.t(self.ui_lang, "clients_switched_ha", host=target_url)
@@ -635,6 +637,21 @@ class TouchDashboardApp:
                 telemetry=telemetry,
                 last_action=self.last_action,
             )
+        elif self.menu_screen_active:
+            autostart_path = os.path.join(common.EXT_DIR, "autostart")
+            self.hit_boxes = self.renderer.render_menu_screen(
+                out_path=out_path,
+                info={
+                    "ha_url": str(self.cfg.get("HA_URL", "") or ""),
+                    "dashboard": str(self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard") or "kindle-dashboard"),
+                    "ip": self._ip or "-",
+                    "autostart": os.path.exists(autostart_path),
+                    "show_controls": bool(self.show_controls),
+                    "lock_mode": self.lock_mode,
+                },
+                telemetry=telemetry,
+                last_action=self.last_action,
+            )
         else:
             hist_map = self.load_view_history(force=False)
             self.hit_boxes = self.renderer.render_view(
@@ -703,7 +720,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.5.1",
+            "sw_version": "1.6.0",
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,
@@ -794,10 +811,14 @@ class TouchDashboardApp:
                     if target_idx is None or not (0 <= target_idx < len(self.views)):
                         raise ValueError("Unknown view")
                     self.view_idx = target_idx
+                    self.menu_screen_active = False
+                    self.clients_screen_active = False
                     v_title = self.views[self.view_idx].get("title", f"{i18n.t(self.ui_lang, 'page')} {self.view_idx + 1}")
                     self.last_action = i18n.t(self.ui_lang, "ha_view", title=v_title)
                     redraw = True
                 elif action in ("refresh", "full_refresh"):
+                    self.menu_screen_active = False
+                    self.clients_screen_active = False
                     if action == "refresh":
                         self.history_cache.clear()
                         self.load_data(force_config=True, force_history=True)
@@ -959,6 +980,94 @@ class TouchDashboardApp:
         """Process swipe or tap. Returns (should_redraw, flash)."""
         kind = classify_gesture(down_x, down_y, cur_x, cur_y, swipe_px=self.swipe_px)
 
+        if self.menu_screen_active:
+            if kind != "tap":
+                return (False, False)
+            hit = self.hit_test(cur_x, cur_y)
+            if not hit:
+                return (False, False)
+            action, _, _payload = hit
+            if action == "menu_close":
+                self.menu_screen_active = False
+                self.last_action = i18n.t(self.ui_lang, "ready")
+                return (True, True)
+            if action == "menu_refresh":
+                self.history_cache.clear()
+                self.load_data(force_config=True, force_history=True)
+                self.last_action = i18n.t(self.ui_lang, "refreshed")
+                return (True, False)
+            if action == "menu_sleep":
+                self._pending_sleep_handoff = True
+                self.running = False
+                self.last_action = i18n.t(self.ui_lang, "sleep_starting")
+                return (False, False)
+            if action == "menu_clients":
+                self.menu_screen_active = False
+                self.clients_screen_active = True
+                self.last_action = i18n.t(self.ui_lang, "clients_title")
+                return (True, True)
+            if action == "menu_toggle_lang":
+                new_lang = "de" if self.ui_lang == "en" else "en"
+                self.ui_lang = new_lang
+                self.cfg["UI_LANG"] = new_lang
+                self.renderer.set_language(new_lang)
+                try:
+                    common.update_config_values({"UI_LANG": new_lang}, self.cfg_path)
+                except Exception as exc:
+                    self.logger.warning("Failed to save UI_LANG: %s", exc)
+                self.last_action = f"UI_LANG={new_lang}"
+                return (True, True)
+            if action == "menu_toggle_autostart":
+                flag = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "autostart")
+                try:
+                    if os.path.exists(flag):
+                        os.remove(flag)
+                        st_lbl = "OFF"
+                    else:
+                        with open(flag, "a", encoding="ascii"):
+                            pass
+                        st_lbl = "ON"
+                    self.last_action = i18n.t(self.ui_lang, "ha_autostart", state=st_lbl)
+                except OSError as exc:
+                    self.logger.warning("Failed to toggle autostart flag: %s", exc)
+                return (True, False)
+            if action == "menu_toggle_controls":
+                self.show_controls = not self.show_controls
+                val = "1" if self.show_controls else "0"
+                self.cfg["SHOW_CONTROLS"] = val
+                try:
+                    common.update_config_values({"SHOW_CONTROLS": val}, self.cfg_path)
+                except Exception as exc:
+                    self.logger.warning("Failed to save SHOW_CONTROLS: %s", exc)
+                self.last_action = i18n.t(
+                    self.ui_lang, "controls_shown" if self.show_controls else "controls_hidden"
+                )
+                return (True, False)
+            if action == "menu_cycle_lock":
+                if not self.lock_hash:
+                    self.last_action = i18n.t(self.ui_lang, "lock_not_configured")
+                    return (True, False)
+                order = ("off", "control", "full")
+                nxt = order[(order.index(self.lock_mode) + 1) % len(order)] if self.lock_mode in order else "control"
+                self.lock_mode = nxt
+                self.cfg["LOCK_MODE"] = nxt
+                try:
+                    common.update_config_values({"LOCK_MODE": nxt}, self.cfg_path)
+                except Exception as exc:
+                    self.logger.warning("Failed to save LOCK_MODE: %s", exc)
+                self.last_action = i18n.t(self.ui_lang, "menu_lock", mode=nxt)
+                return (True, False)
+            if action == "menu_reboot":
+                self._pending_reboot = True
+                self.running = False
+                self.last_action = i18n.t(self.ui_lang, "ha_rebooting")
+                return (False, False)
+            if action == "menu_exit":
+                self.last_action = i18n.t(self.ui_lang, "exiting")
+                self.running = False
+                return (False, False)
+            return (False, False)
+
         if self.clients_screen_active:
             if kind != "tap":
                 return (False, False)
@@ -968,6 +1077,7 @@ class TouchDashboardApp:
             action, _, payload = hit
             if action == "clients_close":
                 self.clients_screen_active = False
+                self.menu_screen_active = False
                 self.last_action = i18n.t(self.ui_lang, "ready")
                 return (True, True)
             if action == "clients_refresh":
@@ -1041,13 +1151,18 @@ class TouchDashboardApp:
 
         action, _, payload = hit
 
-        protected_actions = {"entity_toggle", "fl_minus", "fl_plus", "clients", "exit"}
+        protected_actions = {"entity_toggle", "fl_minus", "fl_plus", "clients", "menu", "exit"}
         if action in protected_actions and self.is_lock_enabled() and not self.is_unlocked():
             self.pending_gesture = (down_x, down_y, cur_x, cur_y)
             self.lock_screen_active = True
             self.lock_feedback_msg = ""
             self.last_action = i18n.t(self.ui_lang, "lock_enter_prompt")
             return (True, False)
+
+        if action == "menu":
+            self.menu_screen_active = True
+            self.last_action = i18n.t(self.ui_lang, "menu_title")
+            return (True, True)
 
         if action == "clients":
             self.clients_screen_active = True
