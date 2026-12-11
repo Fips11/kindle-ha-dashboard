@@ -512,6 +512,14 @@ class TouchDashboardApp:
         except (TypeError, ValueError):
             mode_ts = 0.0
         state_val = str(matched.get("state") or "").strip().lower()
+        self.logger.info(
+            "HA wakeup entity matched (id=%s state=%s mode_ts=%.0f started_ts=%.0f settings_ts=%.0f)",
+            my_id,
+            state_val,
+            mode_ts,
+            sleep_started_ts,
+            settings_ts,
+        )
         if state_val == "off" and mode_ts > sleep_started_ts:
             self.logger.info("HA sleep_mode turned off (ts=%.0f > %.0f) -> returning to Interactive", mode_ts, sleep_started_ts)
             return True
@@ -525,13 +533,21 @@ class TouchDashboardApp:
         """
         base_url = self.cfg["HA_URL"]
         token = self.cfg["HA_TOKEN"]
-        try:
-            self.states = ha_client.fetch_states(base_url, token)
-            self.ha_sync_str = time.strftime("%H:%M:%S")
-            if self._sync_sleep_settings_from_ha(self.states):
-                return EXIT_SWITCH_TO_INTERACTIVE
-        except Exception as exc:
-            self.logger.warning("HA states error during sleep wakeup: %s", exc)
+        states_fetched = False
+        for attempt in range(4):
+            try:
+                self.states = ha_client.fetch_states(base_url, token)
+                self.ha_sync_str = time.strftime("%H:%M:%S")
+                states_fetched = True
+                if self._sync_sleep_settings_from_ha(self.states):
+                    return EXIT_SWITCH_TO_INTERACTIVE
+                break
+            except Exception as exc:
+                self.logger.warning(
+                    "HA states error during sleep wakeup (attempt %d/4): %s", attempt + 1, exc
+                )
+                if attempt < 3:
+                    time.sleep(2.0)
 
         target_dash = self.sleep_dashboard_path or self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard")
         try:
@@ -549,6 +565,9 @@ class TouchDashboardApp:
             dash_path=target_dash,
             cache_path=SLEEP_LOVELACE_CACHE,
         )
+        if not states_fetched and self.states:
+            if self._sync_sleep_settings_from_ha(self.states):
+                return EXIT_SWITCH_TO_INTERACTIVE
         batt_info = common.read_battery_info()
         telemetry = {
             "batt": f"{batt_info['pct']}%" if batt_info["pct"] is not None else "?",
@@ -683,7 +702,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.4.2",
+            "sw_version": "1.4.3",
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,

@@ -277,10 +277,28 @@ is_sleep_running() {
 
 wait_for_wifi() {
     _ifc="${WLAN_IFACE:-wlan0}"
+    _url="${HA_URL:-}"
     _w=0
-    while [ "$_w" -lt 20 ]; do
+    while [ "$_w" -lt 25 ]; do
         if ifconfig "$_ifc" 2>/dev/null | grep -q "inet addr:"; then
-            return 0
+            _cm="$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null || echo CONNECTED)"
+            if [ "$_cm" = "CONNECTED" ] || [ -z "$_cm" ]; then
+                if [ -z "$_url" ]; then
+                    return 0
+                fi
+                if "$PYTHON" -c '
+import socket, sys, urllib.parse
+u = urllib.parse.urlparse(sys.argv[1])
+host = u.hostname
+port = u.port or (443 if u.scheme == "https" else 80)
+if not host:
+    sys.exit(0)
+s = socket.create_connection((host, port), timeout=1.5)
+s.close()
+' "$_url" 2>/dev/null; then
+                    return 0
+                fi
+            fi
         fi
         sleep 1
         _w=$((_w + 1))

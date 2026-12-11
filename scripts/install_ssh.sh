@@ -11,6 +11,7 @@ HA_TOKEN=""
 DASHBOARD_PATH=""
 INSTALL_UPSTART=0
 RESTART_TOUCH=0
+KEEP_CONFIG=0
 ENV_EXPLICIT=0
 
 usage() {
@@ -25,6 +26,7 @@ Usage: install_ssh.sh [OPTIONS]
   --dashboard-path PATH    Override HA_DASHBOARD_PATH (default: kindle-dashboard)
   --install-upstart        Install /etc/upstart/ha-dashboard.conf on Kindle
   --restart-touch          Stop running dashboard and start touch mode
+  --keep-config            Preserve existing remote config.sh on Kindle
   -h, --help               Show help
 EOF
 }
@@ -40,6 +42,7 @@ while [[ $# -gt 0 ]]; do
     --dashboard-path) DASHBOARD_PATH="$2"; shift 2 ;;
     --install-upstart) INSTALL_UPSTART=1; shift ;;
     --restart-touch) RESTART_TOUCH=1; shift ;;
+    --keep-config) KEEP_CONFIG=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac
@@ -92,10 +95,10 @@ if [[ ! -d "$LOCAL_EXT_DIR" ]]; then
   exit 1
 fi
 
-REMOTE_SCRIPT="$(python3 - "$LOCAL_EXT_DIR" "$REMOTE_EXT_DIR" "$HA_URL" "$HA_TOKEN" "$DASHBOARD_PATH" "$INSTALL_UPSTART" "$RESTART_TOUCH" <<'PY'
+REMOTE_SCRIPT="$(python3 - "$LOCAL_EXT_DIR" "$REMOTE_EXT_DIR" "$HA_URL" "$HA_TOKEN" "$DASHBOARD_PATH" "$INSTALL_UPSTART" "$RESTART_TOUCH" "$KEEP_CONFIG" <<'PY'
 import base64, os, re, sys
 
-local_dir, remote_dir, ha_url, ha_token, dash_path, inst_up, rest_touch = sys.argv[1:8]
+local_dir, remote_dir, ha_url, ha_token, dash_path, inst_up, rest_touch, keep_cfg = sys.argv[1:9]
 lines = [
     "set -e",
     "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -113,6 +116,8 @@ for root, dirs, files in os.walk(local_dir):
         rparent = os.path.dirname(rpath)
         with open(full, "r", encoding="utf-8") as fh:
             txt = fh.read().replace("\r\n", "\n")
+        if rel == "config.sh" and keep_cfg == "1":
+            continue
         if rel == "config.sh":
             if ha_url:
                 safe_url = ha_url.rstrip("/").replace('"', '').replace('$', '').replace('`', '')

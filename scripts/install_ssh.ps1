@@ -17,7 +17,8 @@ param(
     [string]$HaToken = "",
     [string]$DashboardPath = "",
     [switch]$InstallUpstart,
-    [switch]$RestartTouch
+    [switch]$RestartTouch,
+    [switch]$KeepConfig
 )
 
 $ErrorActionPreference = "Stop"
@@ -95,6 +96,9 @@ foreach ($f in $files) {
     $raw = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
     $lf = $raw -replace "`r`n", "`n"
 
+    if ($rel -eq "config.sh" -and $KeepConfig) {
+        continue
+    }
     if ($rel -eq "config.sh") {
         if ($resolvedUrl) {
             $safeUrl = $resolvedUrl.Replace('"', '').Replace('$', '').Replace('`', '')
