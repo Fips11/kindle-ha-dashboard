@@ -7,13 +7,14 @@ The Kindle fetches views, entity states, and history data directly from Home Ass
 ## Requirements
 
 On the Kindle (FW 5.x):
-- Jailbreak, KUAL, and MRPI
-- NiLuJe Python 3 (`/mnt/us/python3`, provides Pillow, requests, certifi, and libevdev)
-- FBInk with image support (`Image=Yes`, e.g. from USBNetwork; SSH installation also requires an active SSH server)
+- Jailbreak, hotfix, KUAL, and MRPI: follow the model and firmware guides in the [Kindle Modding Wiki](https://kindlemodding.org/). Additional `.bin` packages go into `/mnt/us/mrpackages` and are installed via `;log mrpi` in the Kindle search bar.
+- NiLuJe Python 3 (`/mnt/us/python3`, provides Pillow, requests, certifi, and libevdev) and USBNetwork (bundles `fbink` with `Image=Yes` and optional SSH access): grab both from the [Snapshots of NiLuJe's hacks](https://www.mobileread.com/forums/showthread.php?t=225030) thread on MobileRead.
+- For troubleshooting, device-specific questions, or standalone FBInk builds, check the [MobileRead Kindle Developer's Corner](https://www.mobileread.com/forums/forumdisplay.php?f=150) and [NiLuJe/FBInk](https://github.com/NiLuJe/FBInk). You can check image support on the device with `fbink -v`.
 
 In Home Assistant (2025.1 or newer):
-- A Long-Lived Access Token, ideally from a dedicated non-admin user
-- A dashboard with URL path `kindle-dashboard` (or choose another path later in config)
+- A Long-Lived Access Token created under `Profile -> Security -> Long-Lived Access Tokens`, ideally for a dedicated non-admin user.
+- A dashboard with URL path `kindle-dashboard` under `Settings -> Dashboards` (or configure another `HA_DASHBOARD_PATH` later).
+- Optionally [HACS](https://hacs.xyz/) if you want to install the custom integration through the Home Assistant UI instead of copying files via SSH.
 
 ## Device Compatibility
 
