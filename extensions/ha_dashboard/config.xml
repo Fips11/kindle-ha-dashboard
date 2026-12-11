@@ -2,7 +2,7 @@
 <extension>
 	<information>
 		<name>HA Dashboard</name>
-		<version>1.1.0</version>
+		<version>1.2.0</version>
 		<author>Local</author>
 		<id>ha-eink-dashboard</id>
 	</information>
