@@ -410,12 +410,13 @@ class EinkDashboardRenderer:
         if show_controls:
             by0, by1 = self._sy(924), self._sy(1008)
             specs = [
-                ("prev", "«", 78, False),
-                ("next", "»", 78, False),
-                ("refresh", i18n.t(self.lang, "btn_refresh"), 152, False),
-                ("fl_minus", i18n.t(self.lang, "btn_fl_minus"), 126, False),
-                ("fl_plus", i18n.t(self.lang, "btn_fl_plus"), 126, False),
-                ("exit", i18n.t(self.lang, "btn_exit"), 130, True),
+                ("prev", "«", 68, False),
+                ("next", "»", 68, False),
+                ("refresh", i18n.t(self.lang, "btn_refresh"), 118, False),
+                ("fl_minus", i18n.t(self.lang, "btn_fl_minus"), 106, False),
+                ("fl_plus", i18n.t(self.lang, "btn_fl_plus"), 106, False),
+                ("clients", i18n.t(self.lang, "btn_clients"), 86, False),
+                ("exit", i18n.t(self.lang, "btn_exit"), 138, True),
             ]
             gap_b = self._sx(6)
             bx = margin_outer
@@ -423,8 +424,9 @@ class EinkDashboardRenderer:
                 bx1 = self.width - margin_outer if bid == "exit" else bx + self._sx(bw_base)
                 bg = 232 if is_exit else 255
                 draw.rectangle([bx, by0, bx1, by1], fill=bg, outline=0, width=bw2)
-                lw = draw.textlength(blbl, font=self.f_ctrl)
-                draw.text((bx + (bx1 - bx - lw) / 2, by0 + self._sy(30)), blbl, font=self.f_ctrl, fill=0)
+                lbl_fit = truncate_px(draw, blbl, self.f_ctrl, max(self._sx(16), (bx1 - bx) - self._sx(8)))
+                lw = draw.textlength(lbl_fit, font=self.f_ctrl)
+                draw.text((bx + (bx1 - bx - lw) / 2, by0 + self._sy(30)), lbl_fit, font=self.f_ctrl, fill=0)
                 hit_boxes.append((bid, (bx, by0, bx1, by1), None))
                 bx = bx1 + gap_b
 
@@ -745,3 +747,179 @@ class EinkDashboardRenderer:
             )
 
         return y1 + self._sy(10)
+
+    def render_clients_screen(
+        self,
+        out_path: str,
+        clients: List[Dict[str, Any]],
+        filter_mode: str,
+        active_ha_url: str,
+        telemetry: Dict[str, Any],
+        last_action: str = "",
+    ) -> List[HitBox]:
+        """Render the client IP access control and known-IP HA host switcher screen."""
+        img = Image.new("L", (self.width, self.height), 255)
+        draw = ImageDraw.Draw(img)
+        hit_boxes: List[HitBox] = []
+
+        batt_word = i18n.t(self.lang, "battery_short")
+        fl_max = telemetry.get("fl_max", 24)
+        bw1 = self._s(1)
+        bw2 = self._s(2)
+        margin_outer = self._sx(16)
+        margin_c = self._sx(20)
+
+        # 1. Header
+        hdr_h = self._sy(72)
+        pad_x = self._sx(18)
+        draw.rectangle([0, 0, self.width, hdr_h], fill=0)
+        title_txt = i18n.t(self.lang, "clients_title")
+        draw.text((pad_x, self._sy(12)), truncate_px(draw, title_txt, self.f_h1, self._sx(420)), font=self.f_h1, fill=255)
+        draw.text(
+            (pad_x, self._sy(44)),
+            f"{batt_word} {telemetry.get('batt', '?')} · FL {telemetry.get('fl', '?')}/{fl_max}",
+            font=self.f_meta,
+            fill=215,
+        )
+        now_hm = time.strftime("%H:%M")
+        now_dm = time.strftime(i18n.t(self.lang, "date_fmt"))
+        cw = draw.textlength(now_hm, font=self.f_clock)
+        draw.text((self.width - pad_x - cw, self._sy(8)), now_hm, font=self.f_clock, fill=255)
+        dw = draw.textlength(now_dm, font=self.f_meta)
+        draw.text((self.width - pad_x - dw, self._sy(44)), now_dm, font=self.f_meta, fill=215)
+
+        # 2. Active HA banner
+        ay0, ay1 = self._sy(80), self._sy(124)
+        draw.rectangle([margin_outer, ay0, self.width - margin_outer, ay1], fill=244, outline=0, width=bw1)
+        ha_lbl = i18n.t(self.lang, "clients_active_ha", url=active_ha_url or "-")
+        draw.text(
+            (margin_outer + self._sx(12), ay0 + self._sy(12)),
+            truncate_px(draw, ha_lbl, self.f_tab, self.width - 2 * margin_outer - self._sx(24)),
+            font=self.f_tab,
+            fill=10,
+        )
+
+        # 3. Filter mode toggle button
+        my0, my1 = self._sy(132), self._sy(182)
+        is_allowlist = filter_mode == "allowlist"
+        mode_bg = 0 if is_allowlist else 242
+        mode_fg = 255 if is_allowlist else 0
+        draw.rectangle([margin_outer, my0, self.width - margin_outer, my1], fill=mode_bg, outline=0, width=bw2)
+        mode_lbl = i18n.t(self.lang, "clients_mode_allowlist" if is_allowlist else "clients_mode_blacklist")
+        mode_fit = truncate_px(draw, mode_lbl, self.f_ctrl, self.width - 2 * margin_outer - self._sx(20))
+        mlw = draw.textlength(mode_fit, font=self.f_ctrl)
+        draw.text((margin_outer + (self.width - 2 * margin_outer - mlw) / 2, my0 + self._sy(14)), mode_fit, font=self.f_ctrl, fill=mode_fg)
+        hit_boxes.append(("clients_toggle_mode", (margin_outer, my0, self.width - margin_outer, my1), None))
+
+        # 4. Client / Known HA rows (up to 7 rows fit cleanly above toast bar)
+        y = self._sy(194)
+        max_y = self._sy(886)
+        row_h = self._sy(90)
+        row_gap = self._sy(8)
+        btn_h = self._sy(62)
+        allow_w = self._sx(122)
+        use_w = self._sx(122)
+        btn_gap = self._sx(8)
+
+        if not clients:
+            empty_txt = i18n.t(self.lang, "clients_empty")
+            empty_fit = truncate_px(draw, empty_txt, self.f_tab, self.width - 2 * margin_c)
+            ew = draw.textlength(empty_fit, font=self.f_tab)
+            draw.text(((self.width - ew) / 2, self._sy(380)), empty_fit, font=self.f_tab, fill=90)
+        else:
+            for item in clients[:7]:
+                if y + row_h > max_y:
+                    break
+                ip = str(item.get("ip") or "")
+                allowed = bool(item.get("allowed", True))
+                is_active = bool(item.get("is_active_ha", False))
+                has_token = bool(item.get("has_token", False))
+                age = item.get("last_seen_age_sec")
+                ha_url = str(item.get("ha_url") or "")
+
+                ry0, ry1 = y, y + row_h
+                card_bg = 255 if allowed else 236
+                draw.rectangle(
+                    [margin_outer, ry0, self.width - margin_outer, ry1],
+                    fill=card_bg,
+                    outline=0,
+                    width=bw2 if is_active else bw1,
+                )
+
+                # Right-side action buttons
+                btn_y0 = ry0 + (row_h - btn_h) // 2
+                btn_y1 = btn_y0 + btn_h
+                ux1 = self.width - margin_outer - self._sx(10)
+                ux0 = ux1 - use_w
+                ax1 = ux0 - btn_gap
+                ax0 = ax1 - allow_w
+
+                # Allow / Block button
+                abg = 236 if allowed else 0
+                afg = 0 if allowed else 255
+                albl = i18n.t(self.lang, "clients_btn_block" if allowed else "clients_btn_allow")
+                draw.rectangle([ax0, btn_y0, ax1, btn_y1], fill=abg, outline=0, width=bw2)
+                albl_fit = truncate_px(draw, albl, self.f_tab, (ax1 - ax0) - self._sx(10))
+                alw = draw.textlength(albl_fit, font=self.f_tab)
+                draw.text((ax0 + (ax1 - ax0 - alw) / 2, btn_y0 + self._sy(20)), albl_fit, font=self.f_tab, fill=afg)
+                hit_boxes.append(("client_toggle_allow", (ax0, btn_y0, ax1, btn_y1), ip))
+
+                # Use HA / Active HA button
+                ubg = 0 if is_active else 255
+                ufg = 255 if is_active else 0
+                ulbl = i18n.t(self.lang, "clients_btn_active_ha" if is_active else "clients_btn_use_ha")
+                draw.rectangle([ux0, btn_y0, ux1, btn_y1], fill=ubg, outline=0, width=bw2)
+                ulbl_fit = truncate_px(draw, ulbl, self.f_tab, (ux1 - ux0) - self._sx(10))
+                ulw = draw.textlength(ulbl_fit, font=self.f_tab)
+                draw.text((ux0 + (ux1 - ux0 - ulw) / 2, btn_y0 + self._sy(20)), ulbl_fit, font=self.f_tab, fill=ufg)
+                hit_boxes.append(("client_use_ha", (ux0, btn_y0, ux1, btn_y1), ip))
+
+                # Left-side IP & metadata
+                text_x = margin_outer + self._sx(14)
+                text_max_w = max(self._sx(80), ax0 - text_x - self._sx(10))
+                draw.text((text_x, ry0 + self._sy(10)), truncate_px(draw, ip, self.f_tile_name, text_max_w), font=self.f_tile_name, fill=0)
+
+                status_lbl = i18n.t(self.lang, "clients_allowed" if allowed else "clients_blocked")
+                if age is None:
+                    age_lbl = i18n.t(self.lang, "clients_not_seen")
+                elif int(age) < 60:
+                    age_lbl = i18n.t(self.lang, "clients_seen_ago", sec=max(0, int(age)))
+                else:
+                    age_lbl = i18n.t(self.lang, "clients_seen_min", min=int(age) // 60)
+                meta1 = f"{status_lbl} · {age_lbl}"
+                draw.text((text_x, ry0 + self._sy(40)), truncate_px(draw, meta1, self.f_small, text_max_w), font=self.f_small, fill=40)
+
+                tok_lbl = i18n.t(self.lang, "clients_token_ok" if has_token else "clients_no_token")
+                meta2 = f"{ha_url} · {tok_lbl}" if ha_url else tok_lbl
+                draw.text((text_x, ry0 + self._sy(62)), truncate_px(draw, meta2, self.f_small, text_max_w), font=self.f_small, fill=75)
+
+                y = ry1 + row_gap
+
+        # 5. Status Toast
+        toast_line_y = self._sy(892)
+        toast_txt_y = self._sy(897)
+        draw.line([(margin_outer, toast_line_y), (self.width - margin_outer, toast_line_y)], fill=130, width=1)
+        draw.text((margin_c, toast_txt_y), truncate_px(draw, last_action, self.f_small, self.width - 2 * margin_c), font=self.f_small, fill=40)
+
+        # 6. Bottom Bar (Refresh + Back)
+        by0, by1 = self._sy(924), self._sy(1008)
+        gap_b = self._sx(10)
+        half_w = (self.width - 2 * margin_outer - gap_b) // 2
+        for idx_b, (bid, blbl, bg) in enumerate(
+            [
+                ("clients_refresh", i18n.t(self.lang, "btn_refresh"), 255),
+                ("clients_close", i18n.t(self.lang, "btn_back"), 232),
+            ]
+        ):
+            bx0 = margin_outer + idx_b * (half_w + gap_b)
+            bx1 = self.width - margin_outer if idx_b == 1 else bx0 + half_w
+            draw.rectangle([bx0, by0, bx1, by1], fill=bg, outline=0, width=bw2)
+            lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(16))
+            lw = draw.textlength(lbl_fit, font=self.f_ctrl)
+            draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(30)), lbl_fit, font=self.f_ctrl, fill=0)
+            hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        common.atomic_write_bytes(out_path, buf.getvalue())
+        return hit_boxes

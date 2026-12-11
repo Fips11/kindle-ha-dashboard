@@ -27,6 +27,10 @@ FALLBACK_TO_DEMO=1
 API_PORT=8099
 API_TOKEN=""
 MDNS_ENABLED=1
+# Client IP filter: blacklist (allow all except blocked) | allowlist (approved IPs only)
+IP_FILTER_MODE="blacklist"
+ALLOWED_IPS=""
+BLOCKED_IPS=""
 
 # 3x3 pattern lock: off | control (actions only) | full (full lock screen)
 LOCK_MODE="off"

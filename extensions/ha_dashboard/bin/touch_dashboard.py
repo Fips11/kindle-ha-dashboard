@@ -135,6 +135,13 @@ class TouchDashboardApp:
         self.failed_attempts = 0
         self.lockout_until = 0.0
         self.lock_feedback_msg = ""
+        self.clients_screen_active = False
+        self.profiles_path = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "ha_profiles.json")
+        self.ip_filter_mode = self._normalize_ip_filter_mode(self.cfg.get("IP_FILTER_MODE", "blacklist"))
+        self.allowed_ips = common.parse_ip_list(self.cfg.get("ALLOWED_IPS", ""))
+        self.blocked_ips = common.parse_ip_list(self.cfg.get("BLOCKED_IPS", ""))
+        self.ha_profiles = common.load_ha_profiles(self.profiles_path)
+        self._seed_current_ha_profile()
         self._cmd_queue: "queue.Queue[Tuple[Dict[str, Any], threading.Event, Dict[str, Any]]]" = queue.Queue()
         self._wake_r: Optional[int] = None
         self._wake_w: Optional[int] = None
@@ -258,8 +265,176 @@ class TouchDashboardApp:
         cur = time.time() if now is None else now
         return cur < self.unlocked_until
 
+    @staticmethod
+    def _normalize_ip_filter_mode(raw: Any) -> str:
+        try:
+            return common.validate_ip_filter_mode(str(raw or "blacklist"))
+        except ValueError:
+            return "blacklist"
+
+    def _seed_current_ha_profile(self) -> None:
+        """Ensure the currently active HA_URL/token is remembered in ha_profiles.json."""
+        cur_url = str(self.cfg.get("HA_URL", "") or "").strip()
+        if not cur_url:
+            return
+        host = common.extract_host_from_url(cur_url)
+        if not host:
+            return
+        cur_token = str(self.cfg.get("HA_TOKEN", "") or "").strip()
+        cur_dash = str(self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard") or "kindle-dashboard").strip()
+        existing = self.ha_profiles.get(host)
+        if existing and existing.get("url") == cur_url.rstrip("/") and (existing.get("token") == cur_token or not cur_token):
+            return
+        if existing and not cur_token:
+            cur_token = existing.get("token", "")
+        self.ha_profiles[host] = {
+            "url": cur_url.rstrip("/"),
+            "token": cur_token,
+            "dashboard_path": cur_dash,
+        }
+        if cur_token:
+            try:
+                common.save_ha_profiles(self.ha_profiles, self.profiles_path)
+            except Exception as exc:
+                self.logger.warning("Failed to seed ha_profiles.json: %s", exc)
+
+    def _is_ip_allowed(self, ip: str) -> bool:
+        if ip in ("127.0.0.1", "::1"):
+            return True
+        if ip in self.blocked_ips:
+            return False
+        if self.ip_filter_mode == "allowlist":
+            return ip in self.allowed_ips
+        return True
+
+    def _sync_ip_policy(self) -> None:
+        if self._api_server is not None:
+            self._api_server.set_ip_policy(
+                mode=self.ip_filter_mode,
+                allowed_ips=self.allowed_ips,
+                blocked_ips=self.blocked_ips,
+            )
+
+    def _build_client_entries(self) -> List[Dict[str, Any]]:
+        """Combine seen API clients, IP filter lists, and saved HA profiles for UI display."""
+        self.ha_profiles = common.load_ha_profiles(self.profiles_path)
+        self._seed_current_ha_profile()
+
+        seen_map: Dict[str, Dict[str, Any]] = {}
+        if self._api_server is not None:
+            for ip_key, item in self._api_server.get_seen_clients().items():
+                ip = str(item.get("ip") or ip_key or "").strip()
+                if ip and ip not in ("127.0.0.1", "::1"):
+                    seen_map[ip] = item
+
+        active_url = str(self.cfg.get("HA_URL", "") or "").strip().rstrip("/")
+        active_host = common.extract_host_from_url(active_url)
+
+        all_hosts: List[str] = []
+        for candidate in (
+            ([active_host] if active_host else [])
+            + list(seen_map.keys())
+            + list(self.ha_profiles.keys())
+            + list(self.allowed_ips)
+            + list(self.blocked_ips)
+        ):
+            if candidate and candidate not in ("127.0.0.1", "::1") and candidate not in all_hosts:
+                all_hosts.append(candidate)
+
+        now = time.time()
+        entries: List[Dict[str, Any]] = []
+        for host in all_hosts:
+            seen = seen_map.get(host)
+            profile = self.ha_profiles.get(host) or {}
+            is_active = bool(active_host and host == active_host)
+            if profile.get("url"):
+                ha_url = str(profile["url"])
+            elif is_active and active_url:
+                ha_url = active_url
+            else:
+                ha_url = f"http://{host}:8123"
+            has_token = bool(profile.get("token")) or (is_active and bool(str(self.cfg.get("HA_TOKEN", "") or "").strip()))
+            last_seen_ts = float(seen["last_seen"]) if seen and seen.get("last_seen") is not None else None
+            age_sec = int(max(0.0, now - last_seen_ts)) if last_seen_ts is not None else None
+            entries.append(
+                {
+                    "ip": host,
+                    "allowed": self._is_ip_allowed(host),
+                    "is_active_ha": is_active,
+                    "has_token": has_token,
+                    "last_seen_age_sec": age_sec,
+                    "last_seen_ts": last_seen_ts or 0.0,
+                    "ha_url": ha_url,
+                }
+            )
+
+        entries.sort(key=lambda e: (not e["is_active_ha"], -e["last_seen_ts"], e["ip"]))
+        return entries
+
+    def _switch_ha_host(self, host: str) -> None:
+        """Switch active HA_URL/HA_TOKEN to a known IP or saved HA profile."""
+        self.ha_profiles = common.load_ha_profiles(self.profiles_path)
+        self._seed_current_ha_profile()
+
+        profile = self.ha_profiles.get(host)
+        if profile:
+            target_url = str(profile.get("url") or f"http://{host}:8123").rstrip("/")
+            target_token = str(profile.get("token") or "").strip()
+            target_dash = str(profile.get("dashboard_path") or self.cfg.get("HA_DASHBOARD_PATH") or "kindle-dashboard").strip()
+        else:
+            target_url = f"http://{host}:8123"
+            target_token = ""
+            target_dash = str(self.cfg.get("HA_DASHBOARD_PATH") or "kindle-dashboard").strip()
+
+        target_url = common.validate_ha_url(target_url)
+
+        # Ensure the selected HA host is permitted by the local IP filter
+        try:
+            ip_norm = common.validate_ip_address(host)
+            if ip_norm in self.blocked_ips:
+                self.blocked_ips = [x for x in self.blocked_ips if x != ip_norm]
+            if self.ip_filter_mode == "allowlist" and ip_norm not in self.allowed_ips:
+                self.allowed_ips.append(ip_norm)
+        except ValueError:
+            pass
+
+        self.cfg["HA_URL"] = target_url
+        self.cfg["HA_TOKEN"] = target_token
+        self.cfg["HA_DASHBOARD_PATH"] = target_dash
+        self.cfg["ALLOWED_IPS"] = ",".join(self.allowed_ips)
+        self.cfg["BLOCKED_IPS"] = ",".join(self.blocked_ips)
+        common.update_config_values(
+            {
+                "HA_URL": target_url,
+                "HA_TOKEN": target_token,
+                "HA_DASHBOARD_PATH": target_dash,
+                "ALLOWED_IPS": self.cfg["ALLOWED_IPS"],
+                "BLOCKED_IPS": self.cfg["BLOCKED_IPS"],
+            },
+            self.cfg_path,
+        )
+        self._sync_ip_policy()
+
+        # Clear stale Lovelace cache from previous Home Assistant instance
+        try:
+            if os.path.exists(ha_client.LOVELACE_CACHE):
+                os.remove(ha_client.LOVELACE_CACHE)
+        except OSError:
+            pass
+
+        self.history_cache.clear()
+        self.views = []
+        self.states = {}
+        self.view_idx = 0
+        self.clients_screen_active = False
+        self.load_data(force_config=True, force_history=True)
+        if target_token:
+            self.last_action = i18n.t(self.ui_lang, "clients_switched_ha", url=target_url)
+        else:
+            self.last_action = i18n.t(self.ui_lang, "clients_switched_ha_notoken", url=target_url)
+
     def render_current(self, out_path: str = OUT_PNG, flash: bool = False) -> None:
-        """Render active view (or 3x3 pattern lock screen) to PNG and display via FBInk."""
+        """Render active view (or 3x3 pattern lock / clients screen) to PNG and display via FBInk."""
         batt_info = common.read_battery_info()
         telemetry = {
             "batt": f"{batt_info['pct']}%" if batt_info["pct"] is not None else "?",
@@ -280,6 +455,15 @@ class TouchDashboardApp:
                 telemetry=telemetry,
                 allow_cancel=(self.lock_mode == "control"),
                 lang=self.ui_lang,
+            )
+        elif self.clients_screen_active:
+            self.hit_boxes = self.renderer.render_clients_screen(
+                out_path=out_path,
+                clients=self._build_client_entries(),
+                filter_mode=self.ip_filter_mode,
+                active_ha_url=str(self.cfg.get("HA_URL", "") or ""),
+                telemetry=telemetry,
+                last_action=self.last_action,
             )
         else:
             hist_map = self.load_view_history(force=False)
@@ -368,6 +552,7 @@ class TouchDashboardApp:
             "active_view": active_view,
             "views": views_meta,
             "refresh_interval_sec": refresh_sec,
+            "ha_url": self.cfg.get("HA_URL", ""),
             "ha_dashboard_path": self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard"),
             "ha_sync_str": self.ha_sync_str,
             "last_action": self.last_action,
@@ -377,6 +562,9 @@ class TouchDashboardApp:
             "unlocked": self.is_unlocked(),
             "ui_lang": self.ui_lang,
             "show_controls": bool(self.show_controls),
+            "ip_filter_mode": self.ip_filter_mode,
+            "allowed_ips": list(self.allowed_ips),
+            "blocked_ips": list(self.blocked_ips),
         }
         with self._status_lock:
             self._status_snapshot = snap
@@ -549,6 +737,68 @@ class TouchDashboardApp:
     def handle_gesture(self, down_x: int, down_y: int, cur_x: int, cur_y: int) -> Tuple[bool, bool]:
         """Process swipe or tap. Returns (should_redraw, flash)."""
         kind = classify_gesture(down_x, down_y, cur_x, cur_y, swipe_px=self.swipe_px)
+
+        if self.clients_screen_active:
+            if kind != "tap":
+                return (False, False)
+            hit = self.hit_test(cur_x, cur_y)
+            if not hit:
+                return (False, False)
+            action, _, payload = hit
+            if action == "clients_close":
+                self.clients_screen_active = False
+                self.last_action = i18n.t(self.ui_lang, "ready")
+                return (True, True)
+            if action == "clients_refresh":
+                return (True, False)
+            if action == "clients_toggle_mode":
+                self.ip_filter_mode = "allowlist" if self.ip_filter_mode == "blacklist" else "blacklist"
+                self.cfg["IP_FILTER_MODE"] = self.ip_filter_mode
+                try:
+                    common.update_config_values({"IP_FILTER_MODE": self.ip_filter_mode}, self.cfg_path)
+                except Exception as exc:
+                    self.logger.warning("Failed to save IP_FILTER_MODE: %s", exc)
+                self._sync_ip_policy()
+                self.last_action = i18n.t(self.ui_lang, "clients_mode_set", mode=self.ip_filter_mode)
+                return (True, False)
+            if action == "client_toggle_allow":
+                try:
+                    ip = common.validate_ip_address(str(payload or ""))
+                except ValueError:
+                    return (False, False)
+                if self._is_ip_allowed(ip):
+                    self.allowed_ips = [x for x in self.allowed_ips if x != ip]
+                    if ip not in self.blocked_ips:
+                        self.blocked_ips.append(ip)
+                    self.last_action = i18n.t(self.ui_lang, "clients_ip_blocked", ip=ip)
+                else:
+                    self.blocked_ips = [x for x in self.blocked_ips if x != ip]
+                    if ip not in self.allowed_ips:
+                        self.allowed_ips.append(ip)
+                    self.last_action = i18n.t(self.ui_lang, "clients_ip_allowed", ip=ip)
+                self.cfg["ALLOWED_IPS"] = ",".join(self.allowed_ips)
+                self.cfg["BLOCKED_IPS"] = ",".join(self.blocked_ips)
+                try:
+                    common.update_config_values(
+                        {"ALLOWED_IPS": self.cfg["ALLOWED_IPS"], "BLOCKED_IPS": self.cfg["BLOCKED_IPS"]},
+                        self.cfg_path,
+                    )
+                except Exception as exc:
+                    self.logger.warning("Failed to save IP filter lists: %s", exc)
+                self._sync_ip_policy()
+                return (True, False)
+            if action == "client_use_ha":
+                host = str(payload or "").strip()
+                if not host:
+                    return (False, False)
+                try:
+                    self._switch_ha_host(host)
+                except Exception as exc:
+                    self.logger.warning("Failed to switch HA host to %s: %s", host, exc)
+                    self.last_action = f"Error: {exc}"
+                return (True, True)
+            return (False, False)
+
         num_views = max(1, len(self.views))
 
         page_word = i18n.t(self.ui_lang, "page")
@@ -570,13 +820,18 @@ class TouchDashboardApp:
 
         action, _, payload = hit
 
-        protected_actions = {"entity_toggle", "fl_minus", "fl_plus", "exit"}
+        protected_actions = {"entity_toggle", "fl_minus", "fl_plus", "clients", "exit"}
         if action in protected_actions and self.is_lock_enabled() and not self.is_unlocked():
             self.pending_gesture = (down_x, down_y, cur_x, cur_y)
             self.lock_screen_active = True
             self.lock_feedback_msg = ""
             self.last_action = i18n.t(self.ui_lang, "lock_enter_prompt")
             return (True, False)
+
+        if action == "clients":
+            self.clients_screen_active = True
+            self.last_action = i18n.t(self.ui_lang, "clients_title")
+            return (True, True)
 
         if action == "toggle_controls":
             self.show_controls = not self.show_controls
@@ -1020,6 +1275,9 @@ class TouchDashboardApp:
             get_status_cb=self.get_api_status,
             dispatch_cmd_cb=self.dispatch_api_command,
             api_token=api_token,
+            ip_filter_mode=self.ip_filter_mode,
+            allowed_ips=self.allowed_ips,
+            blocked_ips=self.blocked_ips,
         )
         self._api_server.start()
 
@@ -1207,9 +1465,34 @@ def main() -> None:
     parser.add_argument("--set-pattern-seq", default="", help="Set 3x3 pattern non-interactively (e.g. 1-2-3-6-9)")
     parser.add_argument("--clear-pattern", action="store_true", help="Remove configured 3x3 lock pattern and disable lock")
     parser.add_argument("--set-lang", default="", help="Set display language (en, de, or toggle)")
+    parser.add_argument("--add-ha", default="", help="Save a Home Assistant host profile (e.g. http://192.168.1.50:8123)")
+    parser.add_argument("--ha-token", default="", help="Long-lived access token for --add-ha")
+    parser.add_argument("--dashboard-path", default="kindle-dashboard", help="Dashboard URL path for --add-ha")
+    parser.add_argument("--activate", action="store_true", help="Also set the saved --add-ha profile as active in config.sh")
     args = parser.parse_args()
 
     app = TouchDashboardApp()
+    if args.add_ha:
+        host, profiles = common.upsert_ha_profile(
+            url=args.add_ha,
+            token=args.ha_token,
+            dashboard_path=args.dashboard_path,
+            path=app.profiles_path,
+        )
+        entry = profiles[host]
+        if args.activate:
+            common.update_config_values(
+                {
+                    "HA_URL": entry["url"],
+                    "HA_TOKEN": entry["token"],
+                    "HA_DASHBOARD_PATH": entry["dashboard_path"],
+                },
+                app.cfg_path,
+            )
+            print(f"Saved and activated HA profile {host} ({entry['url']})")
+        else:
+            print(f"Saved HA profile {host} ({entry['url']})")
+        sys.exit(0)
     if args.set_lang:
         req = args.set_lang.strip().lower()
         target_lang = ("de" if app.ui_lang == "en" else "en") if req == "toggle" else common.validate_ui_lang(req)

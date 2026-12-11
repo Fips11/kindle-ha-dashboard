@@ -14,6 +14,7 @@ __pycache__/
 .env
 *.local.sh
 config.local.sh
+ha_profiles.json
 
 # Test / verification artifacts
 verify/

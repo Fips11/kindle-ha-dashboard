@@ -123,15 +123,19 @@ for root, dirs, files in os.walk(local_dir):
                 txt = re.sub(r'(?m)^HA_TOKEN=.*$', f"HA_TOKEN='{safe_tok}'", txt)
             if dash_path:
                 txt = re.sub(r'(?m)^HA_DASHBOARD_PATH=.*$', f'HA_DASHBOARD_PATH="{dash_path}"', txt)
-        b64 = base64.b64encode(txt.encode("utf-8")).decode("ascii")
-        lines.append(f'mkdir -p "{rparent}" && printf "%s" "{b64}" | base64 -d > "{rpath}"')
+        b64_raw = base64.b64encode(txt.encode("utf-8")).decode("ascii")
+        b64_wrapped = "\n".join(b64_raw[i : i + 76] for i in range(0, len(b64_raw), 76))
+        lines.append(f'mkdir -p "{rparent}"')
+        lines.append(f'base64 -d <<\'__KINDLE_B64_EOF__\' > "{rpath}"')
+        lines.append(b64_wrapped)
+        lines.append("__KINDLE_B64_EOF__")
 
 lines.append(f'chmod +x "{remote_dir}/bin/"*.sh "{remote_dir}/bin/"*.py')
 if inst_up == "1":
-    lines.append(f'/bin/sh "{remote_dir}/bin/install_autostart.sh" install')
+    lines.append(f'/bin/sh "{remote_dir}/bin/install_autostart.sh" install </dev/null')
 if rest_touch == "1":
-    lines.append(f'QUIET_STATUS=1 /bin/sh "{remote_dir}/bin/dashboard.sh" stop || true')
-    lines.append(f'/bin/sh "{remote_dir}/bin/dashboard.sh" touch')
+    lines.append(f'QUIET_STATUS=1 /bin/sh "{remote_dir}/bin/dashboard.sh" stop </dev/null || true')
+    lines.append(f'/bin/sh "{remote_dir}/bin/dashboard.sh" touch </dev/null')
 lines.append(f'ls -laR "{remote_dir}"')
 print("\n".join(lines))
 PY

@@ -13,7 +13,7 @@ import socket
 import struct
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import common
 
@@ -314,14 +314,81 @@ class KindleApiServer:
         dispatch_cmd_cb: Callable[[Dict[str, Any]], Dict[str, Any]],
         api_token: str = "",
         host: str = "0.0.0.0",
+        ip_filter_mode: str = "blacklist",
+        allowed_ips: Optional[Sequence[str]] = None,
+        blocked_ips: Optional[Sequence[str]] = None,
     ) -> None:
         self.host = host
         self.port = int(port)
         self.get_status_cb = get_status_cb
         self.dispatch_cmd_cb = dispatch_cmd_cb
         self.api_token = (api_token or "").strip()
+        self._ip_lock = threading.Lock()
+        self._ip_filter_mode = (
+            ip_filter_mode if ip_filter_mode in common.IP_FILTER_MODES else "blacklist"
+        )
+        self._allowed_ips: Set[str] = {str(ip).strip() for ip in (allowed_ips or []) if str(ip).strip()}
+        self._blocked_ips: Set[str] = {str(ip).strip() for ip in (blocked_ips or []) if str(ip).strip()}
+        self._seen_clients: Dict[str, Dict[str, Any]] = {}
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+
+    @staticmethod
+    def _normalize_client_ip(raw_ip: str) -> str:
+        ip = str(raw_ip or "").strip()
+        if ip.startswith("::ffff:"):
+            ip = ip[7:]
+        return ip
+
+    def is_ip_allowed(self, raw_ip: str) -> bool:
+        """Return True if raw_ip is permitted by the active blacklist/allowlist policy."""
+        ip = self._normalize_client_ip(raw_ip)
+        if ip in ("127.0.0.1", "::1"):
+            return True
+        with self._ip_lock:
+            if ip in self._blocked_ips:
+                return False
+            if self._ip_filter_mode == "allowlist":
+                return ip in self._allowed_ips
+            return True
+
+    def record_client(self, raw_ip: str, path: str, allowed: bool) -> None:
+        """Record an incoming client IP request (bounded to 32 recent IPs)."""
+        ip = self._normalize_client_ip(raw_ip)
+        if not ip:
+            return
+        now = time.time()
+        with self._ip_lock:
+            prev = self._seen_clients.get(ip)
+            hits = int(prev["hits"]) + 1 if prev else 1
+            self._seen_clients[ip] = {
+                "ip": ip,
+                "last_seen": now,
+                "last_path": path,
+                "hits": hits,
+                "last_allowed": bool(allowed),
+            }
+            if len(self._seen_clients) > 32:
+                oldest_ip = min(self._seen_clients.items(), key=lambda item: item[1]["last_seen"])[0]
+                del self._seen_clients[oldest_ip]
+
+    def set_ip_policy(
+        self,
+        mode: str,
+        allowed_ips: Sequence[str],
+        blocked_ips: Sequence[str],
+    ) -> None:
+        """Atomically update IP filter mode, allowlist, and blocklist."""
+        norm_mode = mode if mode in common.IP_FILTER_MODES else "blacklist"
+        with self._ip_lock:
+            self._ip_filter_mode = norm_mode
+            self._allowed_ips = {self._normalize_client_ip(ip) for ip in allowed_ips if str(ip).strip()}
+            self._blocked_ips = {self._normalize_client_ip(ip) for ip in blocked_ips if str(ip).strip()}
+
+    def get_seen_clients(self) -> Dict[str, Dict[str, Any]]:
+        """Return thread-safe shallow copy of recently seen clients keyed by IP."""
+        with self._ip_lock:
+            return {ip: dict(meta) for ip, meta in self._seen_clients.items()}
 
     @property
     def server_port(self) -> int:
@@ -347,6 +414,9 @@ class KindleApiServer:
             def log_message(self, fmt: str, *args: Any) -> None:
                 logger.debug("API %s - " + fmt, self.address_string(), *args)
 
+            def _client_ip(self) -> str:
+                return parent._normalize_client_ip(self.client_address[0] if self.client_address else "")
+
             def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(code)
@@ -356,6 +426,13 @@ class KindleApiServer:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _drain_body(self, length: int) -> None:
+                if 0 < length <= 16384:
+                    try:
+                        self.rfile.read(length)
+                    except Exception:
+                        pass
+
             def _check_auth(self) -> bool:
                 if not parent.api_token:
                     return True
@@ -364,7 +441,14 @@ class KindleApiServer:
                 return hmac.compare_digest(hdr.encode("utf-8"), expected.encode("utf-8"))
 
             def do_GET(self) -> None:  # noqa: N802
-                if self.path.split("?", 1)[0] != "/api/status":
+                req_path = self.path.split("?", 1)[0]
+                client_ip = self._client_ip()
+                allowed = parent.is_ip_allowed(client_ip)
+                parent.record_client(client_ip, req_path, allowed)
+                if not allowed:
+                    self._send_json(403, {"error": "forbidden_ip", "ip": client_ip})
+                    return
+                if req_path != "/api/status":
                     self._send_json(404, {"error": "not_found"})
                     return
                 try:
@@ -375,20 +459,24 @@ class KindleApiServer:
                     self._send_json(500, {"error": str(exc)})
 
             def do_POST(self) -> None:  # noqa: N802
-                if self.path.split("?", 1)[0] != "/api/control":
-                    self._send_json(404, {"error": "not_found"})
-                    return
+                req_path = self.path.split("?", 1)[0]
+                client_ip = self._client_ip()
                 try:
                     length = int(self.headers.get("Content-Length") or "0")
                 except ValueError:
                     self._send_json(400, {"error": "invalid_content_length"})
                     return
+                allowed = parent.is_ip_allowed(client_ip)
+                parent.record_client(client_ip, req_path, allowed)
+                if not allowed:
+                    self._drain_body(length)
+                    self._send_json(403, {"error": "forbidden_ip", "ip": client_ip})
+                    return
+                if req_path != "/api/control":
+                    self._send_json(404, {"error": "not_found"})
+                    return
                 if not self._check_auth():
-                    if 0 < length <= 16384:
-                        try:
-                            self.rfile.read(length)
-                        except Exception:
-                            pass
+                    self._drain_body(length)
                     self._send_json(401, {"error": "unauthorized"})
                     return
                 if length <= 0 or length > 16384:

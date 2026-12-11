@@ -141,6 +141,21 @@ Use `LOCK_MODE` in `config.sh` or Home Assistant (`Lock mode`, `Lock timeout`, `
 
 Five wrong attempts trigger a 30-second lockout.
 
+## Clients & Switching Home Assistant
+
+Tap `IPs` in the bottom control bar to see every IP address that has contacted the Kindle HTTP API (`:8099`) alongside your saved Home Assistant hosts.
+
+- Switch between `Blacklist` (allow all except blocked IPs, default) and `Allowlist` (only approved IPs may connect; blocked clients get HTTP `403`).
+- Tap `Block` or `Allow` next to any client IP. Changes take effect immediately and are saved to `config.sh` (`IP_FILTER_MODE`, `ALLOWED_IPS`, `BLOCKED_IPS`).
+- Tap `Use HA` next to any known IP to point the Kindle dashboard to that Home Assistant instance right away.
+
+Because each Home Assistant instance uses its own access token, you can store credentials for multiple servers in `/mnt/us/extensions/ha_dashboard/ha_profiles.json` (your active `config.sh` server is saved automatically on startup):
+```bash
+ssh -p 22 root@192.168.1.50 "/mnt/us/extensions/ha_dashboard/bin/dashboard.sh add_ha http://192.168.1.60:8123 YOUR_LONG_LIVED_TOKEN kindle-dashboard"
+```
+
+After saving a profile, tapping `Use HA` on that IP switches `HA_URL`, `HA_TOKEN`, and the dashboard path in one tap.
+
 ## Security Notes
 
 - `HA_TOKEN` is stored in plain text on the Kindle USB partition (`/mnt/us/extensions/ha_dashboard/config.sh`). Create a dedicated non-admin Home Assistant user and use its token.

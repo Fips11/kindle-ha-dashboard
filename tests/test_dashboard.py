@@ -504,7 +504,7 @@ class TestTouchDashboard(unittest.TestCase):
             )
             kinds_hidden = {k for k, _r, _p in hits_hidden}
             self.assertIn("toggle_controls", kinds_hidden)
-            self.assertTrue(kinds_hidden.isdisjoint({"prev", "next", "refresh", "fl_minus", "fl_plus", "exit"}))
+            self.assertTrue(kinds_hidden.isdisjoint({"prev", "next", "refresh", "fl_minus", "fl_plus", "clients", "exit"}))
             with Image.open(out_hidden) as im:
                 self.assertEqual(im.size, (eink_renderer.WIDTH, eink_renderer.HEIGHT))
                 self.assertEqual(im.mode, "L")
@@ -711,6 +711,201 @@ class TestPatternLock(unittest.TestCase):
             self.assertTrue(done_bad.is_set())
             self.assertFalse(box_bad.get("ok"))
             self.assertEqual(app.ui_lang, "de")
+
+            for hnd in list(app.logger.handlers):
+                hnd.close()
+                app.logger.removeHandler(hnd)
+
+
+class TestClientIpControlAndHaSwitching(unittest.TestCase):
+    """Tests for client IP access control, HA host profiles, and on-device host switching."""
+
+    def test_ip_validation_and_ha_profile_storage(self) -> None:
+        self.assertEqual(common.validate_ip_filter_mode("ALLOWLIST"), "allowlist")
+        with self.assertRaises(ValueError):
+            common.validate_ip_filter_mode("invalid")
+
+        self.assertEqual(common.validate_ip_list("192.0.2.10, 192.0.2.10, 192.0.2.20"), "192.0.2.10,192.0.2.20")
+        with self.assertRaises(ValueError):
+            common.validate_ip_list("192.0.2.10;rm -rf /")
+
+        self.assertEqual(common.validate_ha_url("http://192.0.2.49:8123/"), "http://192.0.2.49:8123")
+        with self.assertRaises(ValueError):
+            common.validate_ha_url("ftp://192.0.2.49")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            profiles_path = os.path.join(tmp, "ha_profiles.json")
+            host, profiles = common.upsert_ha_profile(
+                "http://192.0.2.49:8123/", "tok_second", "main-dash", path=profiles_path
+            )
+            self.assertEqual(host, "192.0.2.49")
+            self.assertEqual(profiles[host]["url"], "http://192.0.2.49:8123")
+            loaded = common.load_ha_profiles(profiles_path)
+            self.assertEqual(loaded["192.0.2.49"]["token"], "tok_second")
+            self.assertEqual(loaded["192.0.2.49"]["dashboard_path"], "main-dash")
+
+    def test_api_server_client_ip_filter_and_tracking(self) -> None:
+        srv = device_server.KindleApiServer(
+            port=0,
+            get_status_cb=lambda: {"ok": True},
+            dispatch_cmd_cb=lambda cmd: {"ok": True, "action": cmd.get("action")},
+            host="127.0.0.1",
+            ip_filter_mode="blacklist",
+            allowed_ips=[],
+            blocked_ips=["192.0.2.55"],
+        )
+        srv.start()
+        orig_norm = srv._normalize_client_ip
+        try:
+            self.assertFalse(srv.is_ip_allowed("192.0.2.55"))
+            self.assertTrue(srv.is_ip_allowed("192.0.2.99"))
+            self.assertTrue(srv.is_ip_allowed("127.0.0.1"))
+
+            # Simulate LAN peer 192.0.2.55 hitting GET /api/status and POST /api/control
+            srv._normalize_client_ip = lambda raw_ip: "192.0.2.55"  # type: ignore[method-assign]
+            url_status = f"http://127.0.0.1:{srv.server_port}/api/status"
+            with self.assertRaises(urllib.error.HTTPError) as ctx_get:
+                urllib.request.urlopen(url_status, timeout=3)
+            self.assertEqual(ctx_get.exception.code, 403)
+            ctx_get.exception.close()
+
+            req_post = urllib.request.Request(
+                f"http://127.0.0.1:{srv.server_port}/api/control",
+                data=json.dumps({"action": "refresh"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_post:
+                urllib.request.urlopen(req_post, timeout=3)
+            self.assertEqual(ctx_post.exception.code, 403)
+            ctx_post.exception.close()
+
+            # Even blocked IPs are tracked so the user can see and allow them on-device
+            seen = srv.get_seen_clients()
+            self.assertIn("192.0.2.55", seen)
+            self.assertFalse(seen["192.0.2.55"]["last_allowed"])
+
+            # Switch to allowlist and approve 192.0.2.55 -> now HTTP 200
+            srv.set_ip_policy(mode="allowlist", allowed_ips=["192.0.2.55"], blocked_ips=[])
+            with urllib.request.urlopen(url_status, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(json.loads(resp.read().decode("utf-8"))["ok"])
+        finally:
+            srv._normalize_client_ip = orig_norm  # type: ignore[method-assign]
+            srv.stop()
+
+    def test_clients_screen_render_and_host_switching_flow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Verify rendering across resolutions (empty + populated)
+            sample_clients = [
+                {
+                    "ip": "192.0.2.10",
+                    "allowed": True,
+                    "is_active_ha": True,
+                    "has_token": True,
+                    "last_seen_age_sec": 12,
+                    "ha_url": "http://192.0.2.10:8123",
+                },
+                {
+                    "ip": "192.0.2.49",
+                    "allowed": False,
+                    "is_active_ha": False,
+                    "has_token": False,
+                    "last_seen_age_sec": 125,
+                    "ha_url": "http://192.0.2.49:8123",
+                },
+            ]
+            for w, h in ((600, 800), (758, 1024)):
+                renderer = eink_renderer.EinkDashboardRenderer(width=w, height=h, lang="de")
+                out = os.path.join(tmp, f"clients_{w}x{h}.png")
+                hits = renderer.render_clients_screen(
+                    out_path=out,
+                    clients=sample_clients,
+                    filter_mode="allowlist",
+                    active_ha_url="http://192.0.2.10:8123",
+                    telemetry={"batt": "80%", "fl": 10},
+                    last_action="OK",
+                )
+                with Image.open(out) as im:
+                    self.assertEqual(im.size, (w, h))
+                    self.assertEqual(im.mode, "L")
+                hit_kinds = [k for k, _r, _p in hits]
+                self.assertIn("clients_toggle_mode", hit_kinds)
+                self.assertIn("client_toggle_allow", hit_kinds)
+                self.assertIn("client_use_ha", hit_kinds)
+                self.assertIn("clients_close", hit_kinds)
+
+            # Verify TouchDashboardApp toggle mode, block/allow IP, and switch HA host
+            cfg_path = os.path.join(tmp, "config.sh")
+            log_path = os.path.join(tmp, "test.log")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    f'LOG_FILE="{log_path}"\n'
+                    f'HA_URL="http://192.0.2.10:8123"\n'
+                    f'HA_TOKEN="tok_primary"\n'
+                    f'HA_DASHBOARD_PATH="kindle-dashboard"\n'
+                    f'IP_FILTER_MODE="blacklist"\n'
+                    f'ALLOWED_IPS=""\n'
+                    f'BLOCKED_IPS=""\n'
+                )
+
+            profiles_path = os.path.join(tmp, "ha_profiles.json")
+            common.upsert_ha_profile("http://192.0.2.49:8123", "tok_second", "second-dash", path=profiles_path)
+
+            app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+            app.views = [{"title": "Overview", "cards": []}]
+            app.load_data = lambda force_config=False, force_history=False: None  # type: ignore[method-assign]
+
+            # Primary HA should have been auto-seeded into ha_profiles.json
+            saved_profiles = common.load_ha_profiles(profiles_path)
+            self.assertIn("192.0.2.10", saved_profiles)
+            self.assertEqual(saved_profiles["192.0.2.10"]["token"], "tok_primary")
+
+            # Open clients screen
+            app.hit_boxes = [("clients", (500, 924, 580, 1008), None)]
+            redraw, flash = app.handle_gesture(540, 960, 540, 960)
+            self.assertEqual((redraw, flash), (True, True))
+            self.assertTrue(app.clients_screen_active)
+
+            # Toggle filter mode to allowlist
+            app.hit_boxes = [
+                ("clients_toggle_mode", (16, 132, 742, 182), None),
+                ("client_toggle_allow", (480, 200, 600, 260), "192.0.2.49"),
+                ("client_use_ha", (610, 200, 730, 260), "192.0.2.49"),
+                ("clients_close", (380, 924, 742, 1008), None),
+            ]
+            redraw, _ = app.handle_gesture(200, 150, 200, 150)
+            self.assertTrue(redraw)
+            self.assertEqual(app.ip_filter_mode, "allowlist")
+            self.assertEqual(common.parse_config(cfg_path)["IP_FILTER_MODE"], "allowlist")
+
+            # Allow 192.0.2.49 then block it
+            app.handle_gesture(540, 230, 540, 230)
+            self.assertIn("192.0.2.49", app.allowed_ips)
+            self.assertTrue(app._is_ip_allowed("192.0.2.49"))
+            app.handle_gesture(540, 230, 540, 230)
+            self.assertIn("192.0.2.49", app.blocked_ips)
+            self.assertFalse(app._is_ip_allowed("192.0.2.49"))
+
+            # Switch HA to 192.0.2.49 -> unblocks it, switches URL/token/path, removes Lovelace cache
+            fake_cache = os.path.join(tmp, "lovelace_cache.json")
+            with open(fake_cache, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            orig_cache = ha_client.LOVELACE_CACHE
+            ha_client.LOVELACE_CACHE = fake_cache
+            try:
+                redraw, flash = app.handle_gesture(670, 230, 670, 230)
+            finally:
+                ha_client.LOVELACE_CACHE = orig_cache
+
+            self.assertEqual((redraw, flash), (True, True))
+            self.assertFalse(app.clients_screen_active)
+            self.assertFalse(os.path.exists(fake_cache))
+            parsed_cfg = common.parse_config(cfg_path)
+            self.assertEqual(parsed_cfg["HA_URL"], "http://192.0.2.49:8123")
+            self.assertEqual(parsed_cfg["HA_TOKEN"], "tok_second")
+            self.assertEqual(parsed_cfg["HA_DASHBOARD_PATH"], "second-dash")
+            self.assertTrue(app._is_ip_allowed("192.0.2.49"))
 
             for hnd in list(app.logger.handlers):
                 hnd.close()

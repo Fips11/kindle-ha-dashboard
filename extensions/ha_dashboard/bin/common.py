@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -10,12 +12,14 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+import urllib.parse
 
 from PIL import ImageFont
 
 EXT_DIR = "/mnt/us/extensions/ha_dashboard"
 CFG_FILE = os.path.join(EXT_DIR, "config.sh")
+HA_PROFILES_FILE = os.path.join(EXT_DIR, "ha_profiles.json")
 DEFAULT_LOG_FILE = "/tmp/ha_dashboard.log"
 DEFAULT_LOG_MAX_BYTES = 262144
 DEFAULT_HA_URL = "http://homeassistant.local:8123"
@@ -25,6 +29,7 @@ DASHBOARD_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 LOCK_MODES = ("off", "control", "full")
 LOCK_HASH_RE = re.compile(r"^(|sha256\$[0-9a-f]{16}\$[0-9a-f]{64})$")
 SUPPORTED_LANGS = ("en", "de")
+IP_FILTER_MODES = ("blacklist", "allowlist")
 
 DEFAULT_CONFIG: Dict[str, str] = {
     "UI_LANG": "en",
@@ -39,6 +44,9 @@ DEFAULT_CONFIG: Dict[str, str] = {
     "API_PORT": "8099",
     "API_TOKEN": "",
     "MDNS_ENABLED": "1",
+    "IP_FILTER_MODE": "blacklist",
+    "ALLOWED_IPS": "",
+    "BLOCKED_IPS": "",
     "LOCK_MODE": "off",
     "LOCK_TIMEOUT_SEC": "60",
     "LOCK_PATTERN_HASH": "",
@@ -186,6 +194,130 @@ def validate_ui_lang(lang: str) -> str:
     return clean
 
 
+def validate_ip_filter_mode(mode: str) -> str:
+    """Validate client IP filter mode (blacklist | allowlist)."""
+    clean = str(mode or "").strip().lower()
+    if clean not in IP_FILTER_MODES:
+        raise ValueError(f"Invalid IP filter mode '{mode}' (allowed: blacklist, allowlist)")
+    return clean
+
+
+def validate_ip_address(ip: str) -> str:
+    """Validate and normalize a single IPv4/IPv6 address."""
+    clean = str(ip or "").strip()
+    try:
+        return str(ipaddress.ip_address(clean))
+    except ValueError as exc:
+        raise ValueError(f"Invalid IP address '{ip}'") from exc
+
+
+def parse_ip_list(raw: str) -> List[str]:
+    """Parse comma/whitespace-separated IPs, returning unique validated IP strings."""
+    out: List[str] = []
+    seen = set()
+    for part in re.split(r"[\s,;]+", str(raw or "").strip()):
+        if not part:
+            continue
+        try:
+            norm = str(ipaddress.ip_address(part))
+        except ValueError:
+            continue
+        if norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return out
+
+
+def validate_ip_list(raw: str) -> str:
+    """Validate comma-separated list of IP addresses into canonical CSV."""
+    clean = str(raw or "").strip()
+    if not clean:
+        return ""
+    out: List[str] = []
+    seen = set()
+    for part in re.split(r"[\s,;]+", clean):
+        if not part:
+            continue
+        norm = validate_ip_address(part)
+        if norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return ",".join(out)
+
+
+def validate_ha_url(url: str) -> str:
+    """Validate an http(s) Home Assistant base URL."""
+    clean = str(url or "").strip().rstrip("/")
+    parsed = urllib.parse.urlparse(clean)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"Invalid HA URL '{url}'")
+    return clean
+
+
+def extract_host_from_url(url: str) -> str:
+    """Extract lowercase hostname/IP from a URL, or '' if invalid."""
+    try:
+        parsed = urllib.parse.urlparse(str(url or "").strip())
+        return str(parsed.hostname or "").strip().lower()
+    except Exception:
+        return ""
+
+
+def load_ha_profiles(path: str = HA_PROFILES_FILE) -> Dict[str, Dict[str, str]]:
+    """Load saved per-host Home Assistant profiles {host: {url, token, dashboard_path}}."""
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return {}
+        out: Dict[str, Dict[str, str]] = {}
+        for host, entry in data.items():
+            if not isinstance(host, str) or not isinstance(entry, dict):
+                continue
+            url = str(entry.get("url") or "").strip().rstrip("/")
+            if not url:
+                continue
+            out[host.strip().lower()] = {
+                "url": url,
+                "token": str(entry.get("token") or "").strip(),
+                "dashboard_path": str(entry.get("dashboard_path") or "kindle-dashboard").strip(),
+            }
+        return out
+    except Exception as exc:
+        logging.getLogger("ha_dashboard.common").warning("Failed to read HA profiles '%s': %s", path, exc)
+        return {}
+
+
+def save_ha_profiles(profiles: Dict[str, Dict[str, str]], path: str = HA_PROFILES_FILE) -> None:
+    """Atomically write HA profiles JSON."""
+    atomic_write_text(path, json.dumps(profiles, indent=2, ensure_ascii=False) + "\n")
+
+
+def upsert_ha_profile(
+    url: str,
+    token: str = "",
+    dashboard_path: str = "kindle-dashboard",
+    path: str = HA_PROFILES_FILE,
+) -> Tuple[str, Dict[str, Dict[str, str]]]:
+    """Add or update a saved HA profile keyed by its host/IP."""
+    clean_url = validate_ha_url(url)
+    host = extract_host_from_url(clean_url)
+    if not host:
+        raise ValueError(f"Could not extract host from '{url}'")
+    clean_dash = validate_dashboard_path(dashboard_path or "kindle-dashboard")
+    profiles = load_ha_profiles(path)
+    existing = profiles.get(host, {})
+    profiles[host] = {
+        "url": clean_url,
+        "token": token.strip() if token else str(existing.get("token") or ""),
+        "dashboard_path": clean_dash,
+    }
+    save_ha_profiles(profiles, path)
+    return host, profiles
+
+
 def _format_shell_assignment(key: str, val: str, int_keys: set[str]) -> str:
     """Format a safe POSIX /bin/sh assignment using single quotes for non-integers."""
     val_str = str(val)
@@ -197,6 +329,12 @@ def _format_shell_assignment(key: str, val: str, int_keys: set[str]) -> str:
         val_str = validate_lock_mode(val_str)
     elif key == "UI_LANG":
         val_str = validate_ui_lang(val_str)
+    elif key == "IP_FILTER_MODE":
+        val_str = validate_ip_filter_mode(val_str)
+    elif key in ("ALLOWED_IPS", "BLOCKED_IPS"):
+        val_str = validate_ip_list(val_str)
+    elif key == "HA_URL":
+        val_str = validate_ha_url(val_str)
     elif key == "LOCK_PATTERN_HASH":
         if not LOCK_HASH_RE.fullmatch(val_str):
             raise ValueError("Invalid format for LOCK_PATTERN_HASH")

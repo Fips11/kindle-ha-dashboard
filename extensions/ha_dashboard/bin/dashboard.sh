@@ -483,6 +483,14 @@ case "${1:-status}" in
         fi
         exit "$rc"
         ;;
+    add_ha)
+        if [ -z "${2:-}" ] || [ -z "${3:-}" ]; then
+            echo "Usage: $0 add_ha <ha_url> <ha_token> [dashboard_path]" >&2
+            exit 2
+        fi
+        "$PYTHON" "${EXT_DIR}/bin/touch_dashboard.py" --add-ha "$2" --ha-token "$3" --dashboard-path "${4:-kindle-dashboard}"
+        exit $?
+        ;;
     autostart_boot)
         do_autostart_boot
         ;;
@@ -505,7 +513,7 @@ case "${1:-status}" in
         do_loop
         ;;
     *)
-        echo "Usage: $0 {touch|demo|fetch|start|stop|status|set_pattern|clear_pattern|set_lang|autostart_on|autostart_off|autostart_install|autostart_uninstall}" >&2
+        echo "Usage: $0 {touch|demo|fetch|start|stop|status|set_pattern|clear_pattern|set_lang|add_ha|autostart_on|autostart_off|autostart_install|autostart_uninstall}" >&2
         exit 2
         ;;
 esac

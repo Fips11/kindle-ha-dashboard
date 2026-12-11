@@ -110,19 +110,23 @@ foreach ($f in $files) {
         }
     }
 
-    $b64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($lf))
-    $lines.Add("mkdir -p `"$remoteParent`" && printf '%s' '$b64' | base64 -d > `"$remotePath`"")
+    $b64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($lf), [System.Base64FormattingOptions]::InsertLineBreaks)
+    $b64 = $b64 -replace "`r`n", "`n"
+    $lines.Add("mkdir -p `"$remoteParent`"")
+    $lines.Add("base64 -d <<'__KINDLE_B64_EOF__' > `"$remotePath`"")
+    $lines.Add($b64)
+    $lines.Add("__KINDLE_B64_EOF__")
 }
 
 $lines.Add("chmod +x `"$RemoteExtDir/bin/`"*.sh `"$RemoteExtDir/bin/`"*.py")
 
 if ($InstallUpstart) {
-    $lines.Add("/bin/sh `"$RemoteExtDir/bin/install_autostart.sh`" install")
+    $lines.Add("/bin/sh `"$RemoteExtDir/bin/install_autostart.sh`" install </dev/null")
 }
 
 if ($RestartTouch) {
-    $lines.Add("QUIET_STATUS=1 /bin/sh `"$RemoteExtDir/bin/dashboard.sh`" stop || true")
-    $lines.Add("/bin/sh `"$RemoteExtDir/bin/dashboard.sh`" touch")
+    $lines.Add("QUIET_STATUS=1 /bin/sh `"$RemoteExtDir/bin/dashboard.sh`" stop </dev/null || true")
+    $lines.Add("/bin/sh `"$RemoteExtDir/bin/dashboard.sh`" touch </dev/null")
 }
 
 $lines.Add("ls -laR `"$RemoteExtDir`"")
