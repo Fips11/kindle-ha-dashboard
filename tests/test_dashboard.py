@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 import socket
+import struct
 import sys
 import tempfile
 import time
 import unittest
+import urllib.error
+import urllib.request
 
 from PIL import Image
 
@@ -18,6 +22,7 @@ if BIN_DIR not in sys.path:
     sys.path.insert(0, BIN_DIR)
 
 import common  # noqa: E402
+import device_server  # noqa: E402
 import eink_renderer  # noqa: E402
 import ha_client  # noqa: E402
 import touch_dashboard  # noqa: E402
@@ -58,6 +63,114 @@ class TestCommon(unittest.TestCase):
 
             leftovers = [f for f in os.listdir(tmp) if ".tmp." in f]
             self.assertEqual(leftovers, [])
+
+    def test_update_config_values_preserves_token_and_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.sh")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "#!/bin/sh\n"
+                    "# Kommentar\n"
+                    'HA_TOKEN="secret_keep_me"\n'
+                    'HA_DASHBOARD_PATH="kindle-dashboard"\n'
+                    "REFRESH_INTERVAL_SEC=300\n"
+                )
+            common.update_config_values(
+                {"REFRESH_INTERVAL_SEC": "120", "HA_DASHBOARD_PATH": "new-dash", "API_PORT": "8099"},
+                cfg_path=cfg_path,
+            )
+            parsed = common.parse_config(cfg_path)
+            self.assertEqual(parsed["HA_TOKEN"], "secret_keep_me")
+            self.assertEqual(parsed["REFRESH_INTERVAL_SEC"], "120")
+            self.assertEqual(parsed["HA_DASHBOARD_PATH"], "new-dash")
+            self.assertEqual(parsed["API_PORT"], "8099")
+            with open(cfg_path, "r", encoding="utf-8") as fh:
+                raw = fh.read()
+            self.assertIn("# Kommentar", raw)
+
+
+class TestDeviceServer(unittest.TestCase):
+    """Tests for mDNS packet encoding/query parsing and HTTP Device API."""
+
+    def test_mdns_response_and_query_parser(self) -> None:
+        pkt = device_server.build_mdns_response(
+            ip="192.168.178.58",
+            port=8099,
+            txt_kv={"id": "90D42201", "path": "/api/status"},
+            instance_fqdn="Kindle-PW2-90D42201._kindle-ha._tcp.local.",
+            host_fqdn="kindle-pw2-90d42201.local.",
+            ttl=120,
+        )
+        _txid, flags, qdcount, ancount, nscount, arcount = struct.unpack("!HHHHHH", pkt[:12])
+        self.assertEqual(flags, 0x8400)
+        self.assertEqual(qdcount, 0)
+        self.assertEqual(ancount, 5)
+        self.assertEqual((nscount, arcount), (0, 0))
+        self.assertIn(b"_kindle-ha", pkt)
+        self.assertIn(socket.inet_aton("192.168.178.58"), pkt)
+
+        query_pkt = (
+            struct.pack("!HHHHHH", 0, 0x0000, 1, 0, 0, 0)
+            + device_server._encode_dns_name("_kindle-ha._tcp.local.")
+            + struct.pack("!HH", 12, 1)
+        )
+        queries = device_server.parse_mdns_queries(query_pkt)
+        self.assertEqual(queries, [("_kindle-ha._tcp.local.", 12)])
+        self.assertEqual(device_server.parse_mdns_queries(pkt), [])
+
+    def test_http_api_status_control_and_auth(self) -> None:
+        state = {"device_id": "90D42201", "frontlight": 12}
+
+        def get_status() -> dict:
+            return dict(state)
+
+        def dispatch(cmd: dict) -> dict:
+            if cmd.get("action") == "set_frontlight":
+                state["frontlight"] = int(cmd["level"])
+            return {"ok": True, "status": dict(state)}
+
+        srv = device_server.KindleApiServer(
+            port=0,
+            get_status_cb=get_status,
+            dispatch_cmd_cb=dispatch,
+            api_token="topsecret",
+            host="127.0.0.1",
+        )
+        srv.start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_port}"
+            with urllib.request.urlopen(f"{base}/api/status", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(data["device_id"], "90D42201")
+
+            req_unauth = urllib.request.Request(
+                f"{base}/api/control",
+                data=json.dumps({"action": "set_frontlight", "level": 6}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_unauth, timeout=3)
+            self.assertEqual(ctx.exception.code, 401)
+            ctx.exception.close()
+
+            req_ok = urllib.request.Request(
+                f"{base}/api/control",
+                data=json.dumps({"action": "set_frontlight", "level": 6}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer topsecret",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ok, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["status"]["frontlight"], 6)
+        finally:
+            srv.stop()
 
 
 class TestHaClient(unittest.TestCase):

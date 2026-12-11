@@ -25,6 +25,8 @@ REFRESH_INTERVAL_SEC=300
 SLEEP_MODE="active"
 FRONTLIGHT_LEVEL=""
 FALLBACK_TO_DEMO=1
+API_PORT=8099
+MDNS_ENABLED=1
 LOG_FILE="/tmp/ha_dashboard.log"
 LOG_MAX_BYTES=262144
 
@@ -53,6 +55,19 @@ log_msg() {
 
 banner_msg() {
     "$FBINK" -q -m -p -y -2 "HA Dashboard: $1" >/dev/null 2>&1 || true
+}
+
+ensure_firewall() {
+    command -v iptables >/dev/null 2>&1 || return 0
+    _api_port="${API_PORT:-8099}"
+    if ! iptables -S INPUT 2>/dev/null | grep -q " -i wlan0 .* --dport ${_api_port} "; then
+        iptables -I INPUT -i wlan0 -p tcp --dport "$_api_port" -j ACCEPT >/dev/null 2>&1 || true
+        log_msg "INFO" "Firewall geöffnet: wlan0 TCP $_api_port"
+    fi
+    if [ "${MDNS_ENABLED:-1}" = "1" ] && ! iptables -S INPUT 2>/dev/null | grep -q " -i wlan0 .* --dport 5353 "; then
+        iptables -I INPUT -i wlan0 -p udp --dport 5353 -j ACCEPT >/dev/null 2>&1 || true
+        log_msg "INFO" "Firewall geöffnet: wlan0 UDP 5353 (mDNS)"
+    fi
 }
 
 is_valid_png() {
@@ -262,6 +277,7 @@ do_start() {
 }
 
 do_touch() {
+    ensure_firewall
     stop_pidfile "$PID_FILE" "Dashboard-Loop" "dashboard.sh" || true
     if is_touch_running; then
         pid="$(cat "$TOUCH_PID_FILE")"
@@ -320,6 +336,7 @@ do_autostart_boot() {
         waited=$((waited + 2))
     done
     sleep 5
+    ensure_firewall
     do_touch
 }
 

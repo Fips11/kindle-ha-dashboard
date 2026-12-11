@@ -1,0 +1,72 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Kindle HA E-Ink Dashboard verbinden",
+        "description": "Verbindung zum lokalen HTTP-Endpunkt auf dem Kindle PW2 konfigurieren.",
+        "data": {
+          "host": "Host / IP-Adresse",
+          "port": "API-Port",
+          "access_token": "API-Token (optional)"
+        }
+      },
+      "zeroconf_confirm": {
+        "title": "Kindle gefunden: {name}",
+        "description": "Möchtest du **{name}** (`{host}:{port}`) zu Home Assistant hinzufügen?",
+        "data": {
+          "access_token": "API-Token (optional)"
+        }
+      },
+      "reconfigure": {
+        "title": "Kindle-Verbindung neu konfigurieren",
+        "data": {
+          "host": "Host / IP-Adresse",
+          "port": "API-Port",
+          "access_token": "API-Token (optional)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Verbindung zum Kindle fehlgeschlagen (/api/status nicht erreichbar)."
+    },
+    "abort": {
+      "already_configured": "Dieser Kindle ist bereits konfiguriert.",
+      "cannot_connect": "Gefundener Kindle antwortet nicht unter /api/status.",
+      "unique_id_mismatch": "Die Geräte-ID stimmt nicht mit dem bestehenden Eintrag überein."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "battery": { "name": "Akku" },
+      "battery_voltage": { "name": "Akkuspannung" },
+      "battery_current": { "name": "Akkustrom" },
+      "wifi_signal": { "name": "WLAN-Signal" },
+      "active_view": { "name": "Aktive Ansicht" },
+      "last_sync": { "name": "Letzter Sync" },
+      "ip_address": { "name": "IP-Adresse" }
+    },
+    "binary_sensor": {
+      "charging": { "name": "Lädt" },
+      "dashboard_active": { "name": "Dashboard aktiv" }
+    },
+    "light": {
+      "frontlight": { "name": "Frontlight" }
+    },
+    "select": {
+      "active_view_select": { "name": "Ansicht" }
+    },
+    "number": {
+      "refresh_interval": { "name": "Aktualisierungsintervall" }
+    },
+    "text": {
+      "dashboard_path": { "name": "Dashboard-Pfad" }
+    },
+    "switch": {
+      "autostart": { "name": "Autostart" }
+    },
+    "button": {
+      "refresh": { "name": "Jetzt aktualisieren" },
+      "full_refresh": { "name": "Full E-Ink Refresh" }
+    }
+  }
+}

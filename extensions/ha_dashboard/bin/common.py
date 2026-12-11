@@ -28,6 +28,9 @@ DEFAULT_CONFIG: Dict[str, str] = {
     "DASHBOARD_URL": "",
     "REFRESH_INTERVAL_SEC": "300",
     "SLEEP_MODE": "active",
+    "API_PORT": "8099",
+    "API_TOKEN": "",
+    "MDNS_ENABLED": "1",
     "LOG_FILE": DEFAULT_LOG_FILE,
     "LOG_MAX_BYTES": str(DEFAULT_LOG_MAX_BYTES),
 }
@@ -139,3 +142,37 @@ def atomic_write_bytes(path: str, data: bytes) -> None:
 def atomic_write_text(path: str, text: str) -> None:
     """Write UTF-8 text atomically via atomic_write_bytes."""
     atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> None:
+    """Update or append KEY=\"VALUE\" entries in config.sh atomically, preserving comments."""
+    existing_lines = []
+    if cfg_path and os.path.exists(cfg_path):
+        with open(cfg_path, "r", encoding="utf-8", errors="replace") as fh:
+            existing_lines = fh.read().splitlines()
+
+    remaining = dict(updates)
+    new_lines = []
+    for line in existing_lines:
+        stripped = line.strip()
+        replaced = False
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key in remaining:
+                val_str = str(remaining.pop(key)).replace('"', "")
+                if key in ("REFRESH_INTERVAL_SEC", "API_PORT", "MDNS_ENABLED", "LOG_MAX_BYTES", "FALLBACK_TO_DEMO") and val_str.isdigit():
+                    new_lines.append(f"{key}={val_str}")
+                else:
+                    new_lines.append(f'{key}="{val_str}"')
+                replaced = True
+        if not replaced:
+            new_lines.append(line)
+
+    for key, val in remaining.items():
+        val_str = str(val).replace('"', "")
+        if key in ("REFRESH_INTERVAL_SEC", "API_PORT", "MDNS_ENABLED", "LOG_MAX_BYTES", "FALLBACK_TO_DEMO") and val_str.isdigit():
+            new_lines.append(f"{key}={val_str}")
+        else:
+            new_lines.append(f'{key}="{val_str}"')
+
+    atomic_write_text(cfg_path, "\n".join(new_lines) + "\n")

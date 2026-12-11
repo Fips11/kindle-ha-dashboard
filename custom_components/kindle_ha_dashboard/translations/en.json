@@ -1,0 +1,72 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Kindle HA E-Ink Dashboard",
+        "description": "Configure the connection to the local HTTP endpoint on your Kindle PW2.",
+        "data": {
+          "host": "Host / IP Address",
+          "port": "API Port",
+          "access_token": "API Token (optional)"
+        }
+      },
+      "zeroconf_confirm": {
+        "title": "Kindle discovered: {name}",
+        "description": "Do you want to add **{name}** (`{host}:{port}`) to Home Assistant?",
+        "data": {
+          "access_token": "API Token (optional)"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Kindle connection",
+        "data": {
+          "host": "Host / IP Address",
+          "port": "API Port",
+          "access_token": "API Token (optional)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to Kindle (/api/status unreachable)."
+    },
+    "abort": {
+      "already_configured": "This Kindle device is already configured.",
+      "cannot_connect": "Discovered Kindle did not respond on /api/status.",
+      "unique_id_mismatch": "Device ID does not match the existing entry."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "battery": { "name": "Battery" },
+      "battery_voltage": { "name": "Battery voltage" },
+      "battery_current": { "name": "Battery current" },
+      "wifi_signal": { "name": "Wi-Fi signal" },
+      "active_view": { "name": "Active view" },
+      "last_sync": { "name": "Last sync" },
+      "ip_address": { "name": "IP address" }
+    },
+    "binary_sensor": {
+      "charging": { "name": "Charging" },
+      "dashboard_active": { "name": "Dashboard active" }
+    },
+    "light": {
+      "frontlight": { "name": "Frontlight" }
+    },
+    "select": {
+      "active_view_select": { "name": "View" }
+    },
+    "number": {
+      "refresh_interval": { "name": "Refresh interval" }
+    },
+    "text": {
+      "dashboard_path": { "name": "Dashboard path" }
+    },
+    "switch": {
+      "autostart": { "name": "Autostart" }
+    },
+    "button": {
+      "refresh": { "name": "Refresh now" },
+      "full_refresh": { "name": "Full E-Ink refresh" }
+    }
+  }
+}

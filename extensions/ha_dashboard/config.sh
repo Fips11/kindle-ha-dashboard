@@ -33,6 +33,11 @@ FRONTLIGHT_LEVEL=""
 # 1 = wenn DASHBOARD_URL im statischen Loop leer ist, Demo-Testbild anzeigen
 FALLBACK_TO_DEMO=1
 
+# Lokale Device-API & mDNS/Zeroconf-Announcer (Home Assistant Discovery)
+API_PORT=8099
+API_TOKEN=""
+MDNS_ENABLED=1
+
 # RAM-Logdatei und maximale Loggröße in Bytes (schont den Kindle-Flashspeicher)
 LOG_FILE="/tmp/ha_dashboard.log"
 LOG_MAX_BYTES=262144

@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import argparse
 import os
+import queue
 import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -24,6 +26,7 @@ if BIN_DIR not in sys.path:
     sys.path.insert(0, BIN_DIR)
 
 import common  # noqa: E402
+import device_server  # noqa: E402
 import eink_renderer  # noqa: E402
 import ha_client  # noqa: E402
 
@@ -83,6 +86,7 @@ class TouchDashboardApp:
     """Multi-page Lovelace-backed E-Ink Touch Dashboard with swipe & native charts."""
 
     def __init__(self, cfg_path: str = common.CFG_FILE) -> None:
+        self.cfg_path = cfg_path
         self.cfg = common.parse_config(cfg_path)
         max_bytes = int(self.cfg.get("LOG_MAX_BYTES", common.DEFAULT_LOG_MAX_BYTES) or common.DEFAULT_LOG_MAX_BYTES)
         self.logger = common.setup_logging(
@@ -103,6 +107,17 @@ class TouchDashboardApp:
         self.running = True
         self.paused_ui = False
         self.grabbed_dev: Any = None
+        self._cmd_queue: "queue.Queue[Tuple[Dict[str, Any], threading.Event, Dict[str, Any]]]" = queue.Queue()
+        self._wake_r: Optional[int] = None
+        self._wake_w: Optional[int] = None
+        self._status_lock = threading.Lock()
+        self._status_snapshot: Dict[str, Any] = {}
+        self._api_server: Optional[device_server.KindleApiServer] = None
+        self._mdns: Optional[device_server.MdnsAnnouncer] = None
+        ip, mac = device_server.get_wlan_info()
+        self._ip = ip
+        self._mac = mac
+        self._device_id = device_server.get_device_id(mac)
 
     def _prune_history_cache(self, now: float) -> None:
         """Evict expired entries and enforce bounded RAM cache size."""
@@ -218,6 +233,184 @@ class TouchDashboardApp:
         rc = subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if rc != 0:
             self.logger.warning("FBInk-Aufruf beendete mit rc=%s", rc)
+        self._refresh_status_snapshot(telemetry=telemetry)
+
+    def _parse_int(self, val: str) -> Optional[int]:
+        digits = "".join(ch for ch in str(val or "") if ch.isdigit() or ch == "-")
+        try:
+            return int(digits) if digits else None
+        except ValueError:
+            return None
+
+    def _refresh_status_snapshot(self, telemetry: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Build thread-safe device status dictionary from live hardware + app state."""
+        ip, mac = device_server.get_wlan_info()
+        if ip:
+            self._ip = ip
+        if mac:
+            self._mac = mac
+
+        batt_pct = self._parse_int(common.run_cmd(["gasgauge-info", "-c"]))
+        batt_mv = self._parse_int(common.run_cmd(["gasgauge-info", "-v"]))
+        batt_ma = self._parse_int(common.run_cmd(["gasgauge-info", "-l"]))
+        fl = telemetry["fl"] if telemetry and isinstance(telemetry.get("fl"), int) else get_frontlight()
+        wifi_sig = common.run_cmd(["lipc-get-prop", "com.lab126.wifid", "signalStrength"]) or ""
+        uptime = common.run_cmd(["uptime"])
+        autostart_path = os.path.join(common.EXT_DIR, "autostart")
+        views_meta = [
+            {
+                "idx": idx,
+                "title": str(v.get("title") or v.get("path") or f"Seite {idx + 1}"),
+                "path": str(v.get("path") or f"view_{idx}"),
+            }
+            for idx, v in enumerate(self.views)
+        ]
+        active_view = views_meta[self.view_idx]["title"] if 0 <= self.view_idx < len(views_meta) else ""
+        try:
+            refresh_sec = max(30, int(self.cfg.get("REFRESH_INTERVAL_SEC", "300")))
+        except Exception:
+            refresh_sec = 300
+        api_port = self._api_server.server_port if self._api_server is not None else int(self.cfg.get("API_PORT", "8099") or 8099)
+
+        snap = {
+            "device_id": self._device_id,
+            "name": "Kindle Paperwhite 2",
+            "model": "Kindle Paperwhite 2",
+            "sw_version": "1.1.0",
+            "mac": self._mac,
+            "ip": self._ip,
+            "api_port": api_port,
+            "battery_pct": batt_pct,
+            "battery_mv": batt_mv,
+            "battery_ma": batt_ma,
+            "charging": bool(batt_ma is not None and batt_ma > 0),
+            "frontlight": fl,
+            "wifi_signal": wifi_sig,
+            "uptime": uptime,
+            "autostart": os.path.exists(autostart_path),
+            "dashboard_active": bool(self.running),
+            "active_view_idx": self.view_idx,
+            "active_view": active_view,
+            "views": views_meta,
+            "refresh_interval_sec": refresh_sec,
+            "ha_dashboard_path": self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard"),
+            "ha_sync_str": self.ha_sync_str,
+            "last_action": self.last_action,
+        }
+        with self._status_lock:
+            self._status_snapshot = snap
+        return snap
+
+    def get_api_status(self) -> Dict[str, Any]:
+        """Return live telemetry/status JSON for HTTP /api/status callers."""
+        return self._refresh_status_snapshot()
+
+    def dispatch_api_command(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+        """Enqueue a control command onto main loop and await completion."""
+        done = threading.Event()
+        box: Dict[str, Any] = {}
+        self._cmd_queue.put((cmd, done, box))
+        if self._wake_w is not None:
+            try:
+                os.write(self._wake_w, b"x")
+            except OSError:
+                pass
+        if not done.wait(timeout=8.0):
+            raise TimeoutError("Control command timed out")
+        return box
+
+    def _process_pending_commands(self) -> Tuple[bool, bool, bool]:
+        """Execute queued API commands on the main loop. Returns (redraw, flash, refresh_timer)."""
+        redraw = False
+        flash = False
+        reset_timer = False
+
+        while True:
+            try:
+                cmd, done, box = self._cmd_queue.get_nowait()
+            except queue.Empty:
+                break
+
+            try:
+                action = str(cmd.get("action", "")).strip()
+                if action == "set_frontlight":
+                    lvl = max(0, min(24, int(cmd["level"])))
+                    set_frontlight(lvl)
+                    self.last_action = f"HA: Frontlight -> {lvl}/24"
+                    redraw = True
+                elif action == "set_view":
+                    target_idx: Optional[int] = None
+                    if "idx" in cmd and cmd["idx"] is not None:
+                        target_idx = int(cmd["idx"])
+                    else:
+                        target_name = str(cmd.get("title") or cmd.get("path") or "").strip().lower()
+                        for idx, v in enumerate(self.views):
+                            t = str(v.get("title") or "").strip().lower()
+                            p = str(v.get("path") or "").strip().lower()
+                            if target_name and target_name in (t, p):
+                                target_idx = idx
+                                break
+                    if target_idx is None or not (0 <= target_idx < len(self.views)):
+                        raise ValueError("Unbekannte Ansicht")
+                    self.view_idx = target_idx
+                    v_title = self.views[self.view_idx].get("title", f"Seite {self.view_idx + 1}")
+                    self.last_action = f"HA: Ansicht -> {v_title}"
+                    redraw = True
+                elif action in ("refresh", "full_refresh"):
+                    if action == "refresh":
+                        self.history_cache.clear()
+                        self.load_data(force_config=True, force_history=True)
+                        self.last_action = "HA: Dashboard & Verlauf aktualisiert"
+                        reset_timer = True
+                    else:
+                        self.last_action = "HA: Full E-Ink Refresh"
+                    redraw = True
+                    flash = True
+                elif action == "set_autostart":
+                    enabled = bool(cmd.get("enabled"))
+                    flag_path = os.path.join(common.EXT_DIR, "autostart")
+                    if enabled:
+                        with open(flag_path, "a", encoding="utf-8"):
+                            pass
+                    elif os.path.exists(flag_path):
+                        os.remove(flag_path)
+                    self.last_action = f"HA: Autostart {'AN' if enabled else 'AUS'}"
+                    redraw = True
+                elif action == "set_config":
+                    updates: Dict[str, str] = {}
+                    reload_dash = False
+                    if "refresh_interval_sec" in cmd and cmd["refresh_interval_sec"] is not None:
+                        iv = max(30, min(3600, int(cmd["refresh_interval_sec"])))
+                        self.cfg["REFRESH_INTERVAL_SEC"] = str(iv)
+                        updates["REFRESH_INTERVAL_SEC"] = str(iv)
+                        reset_timer = True
+                    if "ha_dashboard_path" in cmd and cmd["ha_dashboard_path"] is not None:
+                        dpath = str(cmd["ha_dashboard_path"]).strip() or "kindle-dashboard"
+                        if dpath != self.cfg.get("HA_DASHBOARD_PATH"):
+                            reload_dash = True
+                        self.cfg["HA_DASHBOARD_PATH"] = dpath
+                        updates["HA_DASHBOARD_PATH"] = dpath
+                    if updates:
+                        common.update_config_values(updates, self.cfg_path)
+                    if reload_dash:
+                        self.history_cache.clear()
+                        self.view_idx = 0
+                        self.load_data(force_config=True, force_history=True)
+                    self.last_action = "HA: Konfiguration gespeichert"
+                    redraw = True
+                    flash = reload_dash
+                else:
+                    raise ValueError(f"Unbekannte Aktion: {action}")
+
+                snap = self._refresh_status_snapshot()
+                box.update({"ok": True, "action": action, "status": snap})
+            except Exception as exc:
+                self.logger.warning("API-Kommando fehlgeschlagen (%s): %s", cmd, exc)
+                box.update({"ok": False, "error": str(exc)})
+            finally:
+                done.set()
+
+        return redraw, flash, reset_timer
 
     def hit_test(self, x: int, y: int) -> Optional[eink_renderer.HitBox]:
         """Return matching (action_type, rect, payload) for tap (x, y); last match wins."""
@@ -431,26 +624,62 @@ class TouchDashboardApp:
         return 0 if all(r[1] for r in results) else 1
 
     def run_loop(self) -> None:
-        """Main blocking event loop handling swipe, tap, and periodic HA refresh."""
+        """Main blocking event loop handling swipe, tap, HTTP API commands, and HA refresh."""
         if libevdev is None:
             raise RuntimeError("libevdev ist auf diesem System nicht verfügbar")
 
-        try:
-            refresh_sec = max(30, int(self.cfg.get("REFRESH_INTERVAL_SEC", "300")))
-        except Exception:
-            refresh_sec = 300
+        def current_refresh_sec() -> int:
+            try:
+                return max(30, int(self.cfg.get("REFRESH_INTERVAL_SEC", "300")))
+            except Exception:
+                return 300
 
         with open(PID_FILE, "w", encoding="utf-8") as pf:
             pf.write(str(os.getpid()))
 
         def stop_handler(_signum: int, _frame: Any) -> None:
             self.running = False
+            if self._wake_w is not None:
+                try:
+                    os.write(self._wake_w, b"q")
+                except OSError:
+                    pass
 
         signal.signal(signal.SIGTERM, stop_handler)
         signal.signal(signal.SIGINT, stop_handler)
 
-        self.logger.info("Touch-Dashboard gestartet (PID=%s, Intervall=%ss)", os.getpid(), refresh_sec)
+        self.logger.info("Touch-Dashboard gestartet (PID=%s, Intervall=%ss)", os.getpid(), current_refresh_sec())
         self.load_data(force_config=True, force_history=True)
+        self._refresh_status_snapshot()
+
+        wake_r, wake_w = os.pipe()
+        os.set_blocking(wake_r, False)
+        os.set_blocking(wake_w, False)
+        self._wake_r = wake_r
+        self._wake_w = wake_w
+
+        api_port = int(self.cfg.get("API_PORT", "8099") or 8099)
+        api_token = self.cfg.get("API_TOKEN", "")
+        self._api_server = device_server.KindleApiServer(
+            port=api_port,
+            get_status_cb=self.get_api_status,
+            dispatch_cmd_cb=self.dispatch_api_command,
+            api_token=api_token,
+        )
+        self._api_server.start()
+
+        if self.cfg.get("MDNS_ENABLED", "1") == "1" and self._ip:
+            try:
+                self._mdns = device_server.MdnsAnnouncer(
+                    ip=self._ip,
+                    port=self._api_server.server_port,
+                    device_id=self._device_id,
+                    mac=self._mac,
+                )
+                self._mdns.start()
+            except Exception as exc:
+                self.logger.warning("mDNS-Announcer Start fehlgeschlagen: %s", exc)
+                self._mdns = None
 
         fd = open(INPUT_DEV, "rb")
         try:
@@ -468,15 +697,30 @@ class TouchDashboardApp:
             last_refresh_ts = time.time()
 
             while self.running:
-                timeout = max(1.0, refresh_sec - (time.time() - last_refresh_ts))
-                rlist, _, _ = select.select([fd], [], [], timeout)
+                timeout = max(1.0, current_refresh_sec() - (time.time() - last_refresh_ts))
+                rlist, _, _ = select.select([fd, wake_r], [], [], timeout)
                 if not self.running:
                     break
+
+                if wake_r in rlist:
+                    try:
+                        while os.read(wake_r, 64):
+                            pass
+                    except BlockingIOError:
+                        pass
+                    cmd_redraw, cmd_flash, cmd_reset_timer = self._process_pending_commands()
+                    if cmd_redraw and self.running:
+                        self.render_current(flash=cmd_flash)
+                        if cmd_reset_timer:
+                            last_refresh_ts = time.time()
 
                 if not rlist:
                     self.load_data(force_config=False, force_history=True)
                     self.render_current(flash=False)
                     last_refresh_ts = time.time()
+                    continue
+
+                if fd not in rlist:
                     continue
 
                 try:
@@ -531,6 +775,19 @@ class TouchDashboardApp:
                 except libevdev.EventsDroppedException:
                     self.logger.debug("Input-Events verworfen (EventsDroppedException)")
         finally:
+            if self._mdns is not None:
+                self._mdns.stop()
+                self._mdns = None
+            if self._api_server is not None:
+                self._api_server.stop()
+                self._api_server = None
+            for wfd in (wake_r, wake_w):
+                try:
+                    os.close(wfd)
+                except OSError:
+                    pass
+            self._wake_r = None
+            self._wake_w = None
             self.release_ui()
             try:
                 fd.close()

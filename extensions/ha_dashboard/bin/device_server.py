@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Local HTTP JSON API and pure-Python mDNS/Zeroconf announcer for Kindle PW2."""
+
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import os
+import re
+import socket
+import struct
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import common
+
+MDNS_GROUP = "224.0.0.251"
+MDNS_PORT = 5353
+SERVICE_TYPE = "_kindle-ha._tcp.local."
+ENUM_SERVICE_TYPE = "_services._dns-sd._udp.local."
+
+logger = logging.getLogger("ha_dashboard.device_server")
+
+
+def get_device_id(mac: str = "") -> str:
+    """Read stable 8-char hardware ID from /proc/usid, falling back to MAC."""
+    try:
+        if os.path.exists("/proc/usid"):
+            with open("/proc/usid", "r", encoding="ascii", errors="ignore") as fh:
+                raw = fh.read().strip()
+            if len(raw) >= 8:
+                return raw[:8].upper()
+    except Exception:
+        pass
+    clean_mac = re.sub(r"[^0-9A-Fa-f]", "", mac or "").upper()
+    if len(clean_mac) >= 8:
+        return f"PW2_{clean_mac[-8:]}"
+    return "PW2_0001"
+
+
+def get_wlan_info() -> Tuple[str, str]:
+    """Return (ipv4, mac) for wlan0 using sysfs and /sbin/ifconfig."""
+    ip = ""
+    mac = ""
+    try:
+        sys_mac = "/sys/class/net/wlan0/address"
+        if os.path.exists(sys_mac):
+            with open(sys_mac, "r", encoding="ascii", errors="ignore") as fh:
+                mac = fh.read().strip().upper()
+    except Exception:
+        pass
+
+    out = common.run_cmd(["/sbin/ifconfig", "wlan0"]) or common.run_cmd(["ifconfig", "wlan0"])
+    if out:
+        m_ip = re.search(r"inet addr:([0-9.]+)", out)
+        if m_ip:
+            ip = m_ip.group(1)
+        if not mac:
+            m_mac = re.search(r"HWaddr\s+([0-9A-Fa-f:]{17})", out)
+            if m_mac:
+                mac = m_mac.group(1).upper()
+    return ip, mac
+
+
+def _encode_dns_name(name: str) -> bytes:
+    """Encode a dotted DNS domain name into length-prefixed labels."""
+    clean = name.strip(".")
+    if not clean:
+        return b"\x00"
+    out = bytearray()
+    for label in clean.split("."):
+        encoded = label.encode("utf-8")[:63]
+        out.append(len(encoded))
+        out.extend(encoded)
+    out.append(0)
+    return bytes(out)
+
+
+def _decode_dns_name(packet: bytes, offset: int) -> Tuple[str, int]:
+    """Decode a DNS domain name (supporting RFC-1035 pointers) from packet."""
+    labels: List[str] = []
+    cur = offset
+    next_offset = offset
+    jumped = False
+    seen = set()
+
+    while cur < len(packet):
+        if cur in seen:
+            break
+        seen.add(cur)
+        length = packet[cur]
+        if length == 0:
+            if not jumped:
+                next_offset = cur + 1
+            break
+        if (length & 0xC0) == 0xC0:
+            if cur + 1 >= len(packet):
+                break
+            ptr = ((length & 0x3F) << 8) | packet[cur + 1]
+            if not jumped:
+                next_offset = cur + 2
+            jumped = True
+            cur = ptr
+            continue
+        cur += 1
+        end = cur + length
+        labels.append(packet[cur:end].decode("utf-8", errors="replace"))
+        cur = end
+        if not jumped:
+            next_offset = cur
+
+    return ".".join(labels) + ("." if labels else ""), next_offset
+
+
+def parse_mdns_queries(packet: bytes) -> List[Tuple[str, int]]:
+    """Extract (qname_lower, qtype) pairs from an incoming mDNS query packet."""
+    if len(packet) < 12:
+        return []
+    _txid, flags, qdcount, _ancount, _nscount, _arcount = struct.unpack("!HHHHHH", packet[:12])
+    if (flags & 0x8000) != 0:
+        return []  # Ignore responses
+    offset = 12
+    queries: List[Tuple[str, int]] = []
+    for _ in range(qdcount):
+        if offset >= len(packet):
+            break
+        qname, offset = _decode_dns_name(packet, offset)
+        if offset + 4 > len(packet):
+            break
+        qtype, _qclass = struct.unpack("!HH", packet[offset:offset + 4])
+        offset += 4
+        queries.append((qname.lower(), qtype))
+    return queries
+
+
+def _encode_rr(name: str, rtype: int, rclass: int, ttl: int, rdata: bytes) -> bytes:
+    """Encode a single DNS resource record."""
+    return (
+        _encode_dns_name(name)
+        + struct.pack("!HHIH", rtype, rclass, max(0, int(ttl)), len(rdata))
+        + rdata
+    )
+
+
+def build_mdns_response(
+    ip: str,
+    port: int,
+    txt_kv: Dict[str, str],
+    instance_fqdn: str,
+    host_fqdn: str,
+    ttl: int = 120,
+) -> bytes:
+    """Build an authoritative RFC-6762 mDNS response with PTR, SRV, TXT, and A records."""
+    instance_rdata = _encode_dns_name(instance_fqdn)
+    service_rdata = _encode_dns_name(SERVICE_TYPE)
+    srv_rdata = struct.pack("!HHH", 0, 0, int(port)) + _encode_dns_name(host_fqdn)
+
+    txt_buf = bytearray()
+    for k, v in txt_kv.items():
+        entry = f"{k}={v}".encode("utf-8")[:255]
+        txt_buf.append(len(entry))
+        txt_buf.extend(entry)
+    if not txt_buf:
+        txt_buf.append(0)
+
+    ip_rdata = socket.inet_aton(ip)
+
+    # Shared PTR records omit the cache-flush bit (0x0001); device-owned records set 0x8001
+    records = [
+        _encode_rr(ENUM_SERVICE_TYPE, 12, 0x0001, ttl, service_rdata),
+        _encode_rr(SERVICE_TYPE, 12, 0x0001, ttl, instance_rdata),
+        _encode_rr(instance_fqdn, 33, 0x8001, ttl, srv_rdata),
+        _encode_rr(instance_fqdn, 16, 0x8001, ttl, bytes(txt_buf)),
+        _encode_rr(host_fqdn, 1, 0x8001, ttl, ip_rdata),
+    ]
+    header = struct.pack("!HHHHHH", 0, 0x8400, 0, len(records), 0, 0)
+    return header + b"".join(records)
+
+
+class MdnsAnnouncer:
+    """Pure-stdlib UDP 5353 multicast announcer for Home Assistant Zeroconf discovery."""
+
+    def __init__(
+        self,
+        ip: str,
+        port: int,
+        device_id: str,
+        mac: str,
+        model: str = "Kindle Paperwhite 2",
+        sw_version: str = "1.1.0",
+    ) -> None:
+        self.ip = ip
+        self.port = int(port)
+        self.device_id = device_id
+        self.mac = mac
+        self.model = model
+        self.sw_version = sw_version
+        clean_id = re.sub(r"[^A-Za-z0-9_-]", "", device_id) or "0001"
+        self.instance_fqdn = f"Kindle-PW2-{clean_id}.{SERVICE_TYPE}"
+        self.host_fqdn = f"kindle-pw2-{clean_id.lower()}.local."
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._sock: Optional[socket.socket] = None
+
+    def _build_packet(self, ttl: int = 120) -> bytes:
+        return build_mdns_response(
+            ip=self.ip,
+            port=self.port,
+            txt_kv={
+                "id": self.device_id,
+                "mac": self.mac,
+                "model": self.model,
+                "version": self.sw_version,
+                "path": "/api/status",
+            },
+            instance_fqdn=self.instance_fqdn,
+            host_fqdn=self.host_fqdn,
+            ttl=ttl,
+        )
+
+    def start(self) -> None:
+        """Bind multicast socket and start background announcement/responder loop."""
+        if not self.ip or self._thread is not None:
+            return
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except Exception:
+                pass
+        sock.bind(("", MDNS_PORT))
+        sock.settimeout(1.0)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(self.ip))
+        mreq = socket.inet_aton(MDNS_GROUP) + socket.inet_aton(self.ip)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+        self._sock = sock
+
+        self._thread = threading.Thread(target=self._run, name="mdns-announcer", daemon=True)
+        self._thread.start()
+        logger.info("mDNS-Announcer gestartet (%s -> %s:%s)", self.instance_fqdn, self.ip, self.port)
+
+    def _send_packet(self, ttl: int = 120, target: Tuple[str, int] = (MDNS_GROUP, MDNS_PORT)) -> None:
+        if self._sock is None:
+            return
+        try:
+            self._sock.sendto(self._build_packet(ttl=ttl), target)
+        except Exception as exc:
+            logger.debug("mDNS sendto %s fehlgeschlagen: %s", target, exc)
+
+    def _run(self) -> None:
+        assert self._sock is not None
+        # Initial burst for rapid discovery
+        for delay in (0.0, 1.0, 3.0):
+            if self._stop_event.wait(delay):
+                return
+            self._send_packet(ttl=120)
+
+        last_announce = time.time()
+        watched_names = {
+            ENUM_SERVICE_TYPE.lower(),
+            SERVICE_TYPE.lower(),
+            self.instance_fqdn.lower(),
+            self.host_fqdn.lower(),
+        }
+
+        while not self._stop_event.is_set():
+            now = time.time()
+            if (now - last_announce) >= 45.0:
+                self._send_packet(ttl=120)
+                last_announce = now
+
+            try:
+                data, _addr = self._sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+            queries = parse_mdns_queries(data)
+            if any(qname in watched_names for qname, _qtype in queries):
+                self._send_packet(ttl=120)
+
+    def stop(self) -> None:
+        """Send TTL=0 goodbye packet and close mDNS socket."""
+        self._stop_event.set()
+        if self._sock is not None:
+            self._send_packet(ttl=0)
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+
+
+class KindleApiServer:
+    """Lightweight HTTP JSON server exposing /api/status and /api/control."""
+
+    def __init__(
+        self,
+        port: int,
+        get_status_cb: Callable[[], Dict[str, Any]],
+        dispatch_cmd_cb: Callable[[Dict[str, Any]], Dict[str, Any]],
+        api_token: str = "",
+        host: str = "0.0.0.0",
+    ) -> None:
+        self.host = host
+        self.port = int(port)
+        self.get_status_cb = get_status_cb
+        self.dispatch_cmd_cb = dispatch_cmd_cb
+        self.api_token = (api_token or "").strip()
+        self._httpd: Optional[ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+
+    @property
+    def server_port(self) -> int:
+        if self._httpd is not None:
+            return int(self._httpd.server_address[1])
+        return self.port
+
+    def start(self) -> None:
+        """Start ThreadingHTTPServer in background daemon thread."""
+        if self._httpd is not None:
+            return
+        parent = self
+
+        class _Server(ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+            request_queue_size = 16
+
+        class _Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt: str, *args: Any) -> None:
+                logger.debug("API %s - " + fmt, self.address_string(), *args)
+
+            def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _check_auth(self) -> bool:
+                if not parent.api_token:
+                    return True
+                hdr = (self.headers.get("Authorization") or "").strip()
+                return hdr == f"Bearer {parent.api_token}"
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path.split("?", 1)[0] != "/api/status":
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                try:
+                    status = parent.get_status_cb()
+                    self._send_json(200, status)
+                except Exception as exc:
+                    logger.warning("GET /api/status Fehler: %s", exc)
+                    self._send_json(500, {"error": str(exc)})
+
+            def do_POST(self) -> None:  # noqa: N802
+                if self.path.split("?", 1)[0] != "/api/control":
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                if not self._check_auth():
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_content_length"})
+                    return
+                if length <= 0 or length > 16384:
+                    self._send_json(400, {"error": "invalid_payload_size"})
+                    return
+
+                raw = self.rfile.read(length)
+                try:
+                    cmd = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
+                if not isinstance(cmd, dict) or not cmd.get("action"):
+                    self._send_json(400, {"error": "missing_action"})
+                    return
+
+                try:
+                    result = parent.dispatch_cmd_cb(cmd)
+                    code = 200 if result.get("ok", True) else 400
+                    self._send_json(code, result)
+                except TimeoutError:
+                    self._send_json(504, {"error": "command_timeout"})
+                except Exception as exc:
+                    logger.warning("POST /api/control Fehler: %s", exc)
+                    self._send_json(500, {"error": str(exc)})
+
+        self._httpd = _Server((self.host, self.port), _Handler)
+        self._thread = threading.Thread(target=self._httpd.serve_forever, name="kindle-api-http", daemon=True)
+        self._thread.start()
+        logger.info("HTTP Device-API gestartet auf %s:%s", self.host, self.server_port)
+
+    def stop(self) -> None:
+        """Shutdown HTTP server cleanly."""
+        if self._httpd is not None:
+            try:
+                self._httpd.shutdown()
+                self._httpd.server_close()
+            except Exception:
+                pass
+            self._httpd = None
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
