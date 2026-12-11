@@ -300,11 +300,17 @@ class EinkDashboardRenderer:
         pending_tiles: List[Dict[str, Any]] = []
         pending_gauges: List[Dict[str, Any]] = []
 
-        def flush_tiles() -> None:
+        def flush_tiles(is_final: bool = False) -> None:
             nonlocal y
             if not pending_tiles:
                 return
+            gap_y = self._sy(10)
             tile_h = self._sy(84)
+            if is_final:
+                rows = (len(pending_tiles) + 1) // 2
+                avail = max_y - y - gap_y * max(0, rows - 1)
+                if rows > 0 and avail > tile_h * rows:
+                    tile_h = max(tile_h, min(self._sy(148), avail // rows))
             gap_x = self._sx(18)
             col_w = (self.width - 2 * margin_c - gap_x) // 2
             for idx_t in range(0, len(pending_tiles), 2):
@@ -315,7 +321,7 @@ class EinkDashboardRenderer:
                     x0 = margin_c + col * (col_w + gap_x)
                     x1 = x0 + col_w
                     self._draw_tile(draw, x0, y, x1, y + tile_h, card, states, hit_boxes)
-                y += tile_h + self._sy(10)
+                y += tile_h + gap_y
             pending_tiles.clear()
 
         def flush_gauges() -> None:
@@ -336,6 +342,12 @@ class EinkDashboardRenderer:
                 y += g_h + self._sy(10)
             pending_gauges.clear()
 
+        def is_chart_card(c: Dict[str, Any]) -> bool:
+            ct = c.get("type", "")
+            return ct in ("history-graph", "statistics-graph", "custom:statistics-graph-chart-card") or (
+                ct == "sensor" and c.get("graph") == "line"
+            )
+
         for c_idx, card in enumerate(cards):
             ctype = card.get("type", "")
             if ctype in ("tile", "button", "light", "entity"):
@@ -353,6 +365,9 @@ class EinkDashboardRenderer:
             if y >= max_y - self._sy(24):
                 break
 
+            rem_cards = cards[c_idx + 1:]
+            is_last_card = len(rem_cards) == 0
+
             if ctype == "heading":
                 txt = card.get("heading") or ""
                 if txt:
@@ -360,15 +375,26 @@ class EinkDashboardRenderer:
                     draw.line([(margin_c, y + self._sy(24)), (self.width - margin_c, y + self._sy(24))], fill=160, width=1)
                     y += self._sy(30)
             elif ctype in ("entities", "glance"):
-                y = self._draw_entities_card(draw, y, max_y, card, states, hit_boxes)
-            elif ctype in ("history-graph", "statistics-graph", "custom:statistics-graph-chart-card") or (
-                ctype == "sensor" and card.get("graph") == "line"
-            ):
+                y = self._draw_entities_card(
+                    draw, y, max_y, card, states, hit_boxes, is_last_card=is_last_card
+                )
+            elif is_chart_card(card):
+                rem_charts = sum(1 for rc in rem_cards if is_chart_card(rc))
                 y = self._draw_chart_card(
-                    draw, y, max_y, c_idx, card, states, history_map, chart_hours_overrides, hit_boxes
+                    draw,
+                    y,
+                    max_y,
+                    c_idx,
+                    card,
+                    states,
+                    history_map,
+                    chart_hours_overrides,
+                    hit_boxes,
+                    is_last_card=is_last_card,
+                    remaining_charts=rem_charts,
                 )
 
-        flush_tiles()
+        flush_tiles(is_final=True)
         flush_gauges()
 
         # 4. Status Toast
@@ -433,20 +459,26 @@ class EinkDashboardRenderer:
         friendly = card.get("name") or ((st or {}).get("attributes") or {}).get("friendly_name") or eid
         val_txt = format_state(eid, st, lang=self.lang)
 
+        tile_h = y1 - y0
+        extra_y = max(0, tile_h - self._sy(84))
+        title_y = y0 + self._sy(12) + extra_y // 3
+        badge_y = y0 + self._sy(10) + extra_y // 3
+        val_y = y0 + self._sy(46) + (extra_y * 2) // 3
+
         is_ctrl = domain in TOGGLE_DOMAINS
         badge_txt = (i18n.t(self.lang, "badge_on" if is_active else "badge_off")) if domain in ("light", "switch", "fan", "input_boolean") else None
         title_max = (x1 - x0) - (self._sx(84) if badge_txt else self._sx(24))
-        draw.text((x0 + self._sx(12), y0 + self._sy(12)), truncate_px(draw, friendly, self.f_tile_name, title_max), font=self.f_tile_name, fill=fg)
+        draw.text((x0 + self._sx(12), title_y), truncate_px(draw, friendly, self.f_tile_name, title_max), font=self.f_tile_name, fill=fg)
 
         if badge_txt:
             bx0 = x1 - self._sx(62)
             bx1 = x1 - self._sx(10)
-            draw.rectangle([bx0, y0 + self._sy(10), bx1, y0 + self._sy(34)], fill=fg)
+            draw.rectangle([bx0, badge_y, bx1, badge_y + self._sy(24)], fill=fg)
             bw = draw.textlength(badge_txt, font=self.f_badge)
-            draw.text((bx0 + ((bx1 - bx0) - bw) / 2, y0 + self._sy(14)), badge_txt, font=self.f_badge, fill=bg)
+            draw.text((bx0 + ((bx1 - bx0) - bw) / 2, badge_y + self._sy(4)), badge_txt, font=self.f_badge, fill=bg)
 
         draw.text(
-            (x0 + self._sx(12), y0 + self._sy(46)),
+            (x0 + self._sx(12), val_y),
             truncate_px(draw, val_txt, self.f_tile_val, (x1 - x0) - self._sx(24)),
             font=self.f_tile_val,
             fill=sub_fg if domain not in ("sensor", "weather") else fg,
@@ -508,6 +540,7 @@ class EinkDashboardRenderer:
         card: Dict[str, Any],
         states: Dict[str, Dict[str, Any]],
         hit_boxes: List[HitBox],
+        is_last_card: bool = False,
     ) -> int:
         """Draw a compact bordered Entities list card."""
         items = card.get("entities") or []
@@ -517,6 +550,9 @@ class EinkDashboardRenderer:
         hdr_h = self._sy(32) if card.get("title") else self._sy(8)
         avail_rows = max(1, (max_y - y - hdr_h - self._sy(14)) // row_h)
         shown = items[:avail_rows]
+        if is_last_card and len(shown) == len(items) and len(shown) > 0:
+            expanded = (max_y - y - hdr_h - self._sy(14)) // len(shown)
+            row_h = max(row_h, min(self._sy(44), expanded))
         h = hdr_h + len(shown) * row_h + self._sy(8)
         x0, x1 = self._sx(20), self.width - self._sx(20)
         bw2 = self._s(2)
@@ -536,8 +572,9 @@ class EinkDashboardRenderer:
             val_txt = format_state(eid, st, lang=self.lang)
 
             vw = draw.textlength(val_txt, font=self.f_row_val)
-            draw.text((x0 + self._sx(12), cy + self._sy(4)), truncate_px(draw, name, self.f_row, (x1 - x0) - vw - self._sx(40)), font=self.f_row, fill=40)
-            draw.text((x1 - self._sx(12) - vw, cy + self._sy(4)), val_txt, font=self.f_row_val, fill=0)
+            text_y = cy + max(self._sy(4), (row_h - self._sy(20)) // 2)
+            draw.text((x0 + self._sx(12), text_y), truncate_px(draw, name, self.f_row, (x1 - x0) - vw - self._sx(40)), font=self.f_row, fill=40)
+            draw.text((x1 - self._sx(12) - vw, text_y), val_txt, font=self.f_row_val, fill=0)
             if idx < len(shown) - 1:
                 draw.line([(x0 + self._sx(10), cy + row_h - 1), (x1 - self._sx(10), cy + row_h - 1)], fill=220, width=1)
             domain = eid.split(".", 1)[0] if "." in eid else ""
@@ -558,12 +595,19 @@ class EinkDashboardRenderer:
         history_map: Dict[str, List[Tuple[float, float]]],
         chart_hours_overrides: Dict[str, int],
         hit_boxes: List[HitBox],
+        is_last_card: bool = False,
+        remaining_charts: int = 0,
     ) -> int:
         """Draw a native multi-series monochrome E-Ink line chart."""
         avail_h = max_y - y - self._sy(4)
         if avail_h < self._sy(170):
             return y
-        card_h = min(self._sy(380), avail_h)
+        if is_last_card:
+            card_h = avail_h
+        elif remaining_charts > 0:
+            card_h = max(self._sy(180), min(self._sy(420), avail_h // (1 + remaining_charts)))
+        else:
+            card_h = min(self._sy(380), avail_h)
         x0, x1 = self._sx(20), self.width - self._sx(20)
         y1 = y + card_h
         bw2 = self._s(2)
@@ -635,9 +679,10 @@ class EinkDashboardRenderer:
                 vmax += pad
 
             unit_lbl = series_defs[0]["unit"]
-            # Grid + Y labels (3 ticks: top, mid, bottom)
+            # Grid + Y labels (5 ticks when chart is tall, else 3 ticks)
             grid_pat = (self._s(4), self._s(4))
-            for frac in (0.0, 0.5, 1.0):
+            y_fracs = (0.0, 0.25, 0.5, 0.75, 1.0) if card_h >= self._sy(440) else (0.0, 0.5, 1.0)
+            for frac in y_fracs:
                 gy = py1 - frac * (py1 - py0)
                 _draw_styled_line(draw, (px0, gy), (px1, gy), 1, 180, grid_pat)
                 val_tick = vmin + frac * (vmax - vmin)

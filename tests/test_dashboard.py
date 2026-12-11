@@ -351,6 +351,81 @@ class TestEinkRenderer(unittest.TestCase):
                 for _kind, (x0, y0, x1, y1), _payload in hits:
                     self.assertTrue(0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h)
 
+    def test_hidden_controls_expands_chart_and_tiles_into_freed_space(self) -> None:
+        now = time.time()
+        chart_view = {
+            "title": "Overview",
+            "cards": [
+                {"type": "heading", "heading": "Status"},
+                {"type": "tile", "entity": "light.flur"},
+                {"type": "tile", "entity": "light.kueche"},
+                {"type": "history-graph", "title": "Temp", "entities": ["sensor.temp_a"]},
+            ],
+        }
+        tiles_view = {
+            "title": "Lights",
+            "cards": [{"type": "heading", "heading": "Lamps"}]
+            + [{"type": "tile", "entity": f"light.l{i}"} for i in range(8)],
+        }
+        states = {
+            "light.flur": {"state": "on", "attributes": {"friendly_name": "Hall"}},
+            "light.kueche": {"state": "off", "attributes": {"friendly_name": "Kitchen"}},
+            "sensor.temp_a": {"state": "21.0", "attributes": {"unit_of_measurement": "°C"}},
+        }
+        for i in range(8):
+            states[f"light.l{i}"] = {"state": "off", "attributes": {"friendly_name": f"Lamp {i}"}}
+        history = {"sensor.temp_a": [(now - 3600, 20.5), (now, 21.0)]}
+
+        renderer = eink_renderer.EinkDashboardRenderer()
+        with tempfile.TemporaryDirectory() as tmp:
+            hits_shown = renderer.render_view(
+                os.path.join(tmp, "chart_shown.png"),
+                [chart_view],
+                0,
+                states,
+                history,
+                {},
+                {"batt": "85%", "fl": 8},
+                "OK",
+                "12:00:00",
+                show_controls=True,
+            )
+            hits_hidden = renderer.render_view(
+                os.path.join(tmp, "chart_hidden.png"),
+                [chart_view],
+                0,
+                states,
+                history,
+                {},
+                {"batt": "85%", "fl": 8},
+                "OK",
+                "12:00:00",
+                show_controls=False,
+            )
+            chart_rect_shown = [rect for kind, rect, _p in hits_shown if kind == "chart_hours"][0]
+            chart_rect_hidden = [rect for kind, rect, _p in hits_hidden if kind == "chart_hours"][0]
+            shown_h = chart_rect_shown[3] - chart_rect_shown[1]
+            hidden_h = chart_rect_hidden[3] - chart_rect_hidden[1]
+            self.assertGreater(hidden_h, shown_h + 70)
+
+            hits_tiles = renderer.render_view(
+                os.path.join(tmp, "tiles_hidden.png"),
+                [tiles_view],
+                0,
+                states,
+                {},
+                {},
+                {"batt": "85%", "fl": 8},
+                "OK",
+                "12:00:00",
+                show_controls=False,
+            )
+            tile_rects = [rect for kind, rect, _p in hits_tiles if kind == "entity_toggle"]
+            self.assertEqual(len(tile_rects), 8)
+            for x0, y0, x1, y1 in tile_rects:
+                self.assertGreater(y1 - y0, 84)
+                self.assertTrue(0 <= x0 < x1 <= eink_renderer.WIDTH and 0 <= y0 < y1 <= eink_renderer.HEIGHT)
+
 
 class TestTouchDashboard(unittest.TestCase):
     """Tests for gesture classification, timeframe cycling, and cache pruning."""
