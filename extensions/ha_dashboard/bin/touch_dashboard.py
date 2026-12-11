@@ -863,7 +863,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.8.0",
+            "sw_version": "1.8.1",
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,

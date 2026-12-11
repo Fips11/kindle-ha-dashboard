@@ -1173,8 +1173,8 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             manifest = json.loads(fh.read())
         with open(os.path.join(comp_dir, "kindle_bundle.json"), encoding="utf-8") as fh:
             meta = json.loads(fh.read())
-        with open(os.path.join(comp_dir, "kindle_bundle.tar.gz"), "rb") as fh:
-            tar_bytes = fh.read()
+        with open(os.path.join(comp_dir, "kindle_bundle.tar.gz"), "rb") as bfh:
+            tar_bytes = bfh.read()
         expected_tar, expected_files = build_bundle.build_bundle_bytes()
 
         self.assertEqual(meta["version"], manifest["version"])

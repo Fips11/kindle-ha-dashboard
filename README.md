@@ -108,10 +108,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1 -Kindle
 
 ### 1. Install the Integration
 
-Via HACS (as a custom repository):
-1. In Home Assistant, open `HACS -> Integrations -> Custom repositories`.
-2. Add `https://github.com/Fips11/kindle-ha-dashboard` with category `Integration`.
-3. Install `Kindle HA E-Ink Dashboard` and restart Home Assistant.
+Via HACS:
+1. Open `HACS` in Home Assistant and search for `Kindle HA E-Ink Dashboard`.
+2. Download the integration and restart Home Assistant.
+
+If it does not appear in the HACS search yet, add it as a custom repository:
+1. Open `HACS -> Custom repositories` and add `https://github.com/Fips11/kindle-ha-dashboard` with category `Integration`.
+2. Download `Kindle HA E-Ink Dashboard` and restart Home Assistant.
 
 Or copy it directly via SSH:
 ```powershell
