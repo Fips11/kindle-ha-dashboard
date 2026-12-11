@@ -533,7 +533,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.2.1",
+            "sw_version": "1.2.2",
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,

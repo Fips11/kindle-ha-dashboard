@@ -133,9 +133,6 @@
       "refresh_interval": { "name": "Refresh interval" },
       "lock_timeout": { "name": "Lock timeout" }
     },
-    "text": {
-      "dashboard_path": { "name": "Dashboard path" }
-    },
     "switch": {
       "autostart": { "name": "Autostart" }
     },

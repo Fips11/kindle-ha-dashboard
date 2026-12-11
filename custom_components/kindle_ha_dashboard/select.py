@@ -61,7 +61,6 @@ class KindleDashboardSelect(KindleEntity, SelectEntity):
     """Select which Home Assistant Lovelace dashboard the Kindle renders."""
 
     _attr_translation_key = "dashboard_select"
-    _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = "mdi:view-dashboard-outline"
 
     def __init__(self, coordinator: KindleCoordinator) -> None:

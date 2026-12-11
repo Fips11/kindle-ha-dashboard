@@ -133,9 +133,6 @@
       "refresh_interval": { "name": "Aktualisierungsintervall" },
       "lock_timeout": { "name": "Sperr-Timeout" }
     },
-    "text": {
-      "dashboard_path": { "name": "Dashboard-Pfad" }
-    },
     "switch": {
       "autostart": { "name": "Autostart" }
     },
