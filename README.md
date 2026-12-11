@@ -2,7 +2,7 @@
 
 Touch dashboard for jailbroken Kindles (FW 5.x) with a matching Home Assistant integration.
 
-The Kindle fetches views, entity states, and history data directly from Home Assistant and renders them as grayscale PNGs via FBInk. You can switch pages by swiping or tapping, and toggle lights, switches, or scenes right on the screen. Optionally, the Kindle announces itself over mDNS (`_kindle-ha._tcp.local.`) and exposes battery telemetry, frontlight, page selection, and configuration entities in Home Assistant.
+The Kindle fetches views, entity states, and history data directly from Home Assistant and renders them as grayscale PNGs via FBInk. You can switch pages by swiping or tapping, toggle lights, switches, or scenes right on the screen, and tap the black top header bar to hide or show the bottom control buttons (freeing extra space for cards). Optionally, the Kindle announces itself over mDNS (`_kindle-ha._tcp.local.`) and exposes battery telemetry, frontlight, page selection, and configuration entities in Home Assistant.
 
 ## Requirements
 

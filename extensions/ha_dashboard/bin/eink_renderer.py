@@ -236,6 +236,7 @@ class EinkDashboardRenderer:
         telemetry: Dict[str, Any],
         last_action: str,
         ha_sync_str: str,
+        show_controls: bool = True,
     ) -> List[HitBox]:
         """Render view_idx atomically to out_path and return list of touch hit-boxes."""
         img = Image.new("L", (self.width, self.height), 255)
@@ -256,6 +257,7 @@ class EinkDashboardRenderer:
         hdr_h = self._sy(72)
         pad_x = self._sx(18)
         draw.rectangle([0, 0, self.width, hdr_h], fill=0)
+        hit_boxes.append(("toggle_controls", (0, 0, self.width, hdr_h), None))
         draw.text((pad_x, self._sy(12)), truncate_px(draw, f"{view_title}", self.f_h1, self._sx(380)), font=self.f_h1, fill=255)
         draw.text(
             (pad_x, self._sy(44)),
@@ -292,7 +294,7 @@ class EinkDashboardRenderer:
 
         # 3. Content Area
         y = self._sy(128)
-        max_y = self._sy(888)
+        max_y = self._sy(888 if show_controls else 980)
         margin_c = self._sx(20)
         cards = flatten_view_cards(view)
         pending_tiles: List[Dict[str, Any]] = []
@@ -370,8 +372,8 @@ class EinkDashboardRenderer:
         flush_gauges()
 
         # 4. Status Toast
-        toast_line_y = self._sy(892)
-        toast_txt_y = self._sy(897)
+        toast_line_y = self._sy(892 if show_controls else 984)
+        toast_txt_y = self._sy(897 if show_controls else 990)
         draw.line([(margin_outer, toast_line_y), (self.width - margin_outer, toast_line_y)], fill=130, width=1)
         draw.text((margin_c, toast_txt_y), truncate_px(draw, last_action, self.f_small, self._sx(540)), font=self.f_small, fill=40)
         sync_lbl = f"{i18n.t(self.lang, 'sync')} {ha_sync_str}"
@@ -379,25 +381,26 @@ class EinkDashboardRenderer:
         draw.text((self.width - margin_c - sw, toast_txt_y), sync_lbl, font=self.f_small, fill=70)
 
         # 5. Bottom Control Bar
-        by0, by1 = self._sy(924), self._sy(1008)
-        specs = [
-            ("prev", "«", 78, False),
-            ("next", "»", 78, False),
-            ("refresh", i18n.t(self.lang, "btn_refresh"), 152, False),
-            ("fl_minus", i18n.t(self.lang, "btn_fl_minus"), 126, False),
-            ("fl_plus", i18n.t(self.lang, "btn_fl_plus"), 126, False),
-            ("exit", i18n.t(self.lang, "btn_exit"), 130, True),
-        ]
-        gap_b = self._sx(6)
-        bx = margin_outer
-        for bid, blbl, bw_base, is_exit in specs:
-            bx1 = self.width - margin_outer if bid == "exit" else bx + self._sx(bw_base)
-            bg = 232 if is_exit else 255
-            draw.rectangle([bx, by0, bx1, by1], fill=bg, outline=0, width=bw2)
-            lw = draw.textlength(blbl, font=self.f_ctrl)
-            draw.text((bx + (bx1 - bx - lw) / 2, by0 + self._sy(30)), blbl, font=self.f_ctrl, fill=0)
-            hit_boxes.append((bid, (bx, by0, bx1, by1), None))
-            bx = bx1 + gap_b
+        if show_controls:
+            by0, by1 = self._sy(924), self._sy(1008)
+            specs = [
+                ("prev", "«", 78, False),
+                ("next", "»", 78, False),
+                ("refresh", i18n.t(self.lang, "btn_refresh"), 152, False),
+                ("fl_minus", i18n.t(self.lang, "btn_fl_minus"), 126, False),
+                ("fl_plus", i18n.t(self.lang, "btn_fl_plus"), 126, False),
+                ("exit", i18n.t(self.lang, "btn_exit"), 130, True),
+            ]
+            gap_b = self._sx(6)
+            bx = margin_outer
+            for bid, blbl, bw_base, is_exit in specs:
+                bx1 = self.width - margin_outer if bid == "exit" else bx + self._sx(bw_base)
+                bg = 232 if is_exit else 255
+                draw.rectangle([bx, by0, bx1, by1], fill=bg, outline=0, width=bw2)
+                lw = draw.textlength(blbl, font=self.f_ctrl)
+                draw.text((bx + (bx1 - bx - lw) / 2, by0 + self._sy(30)), blbl, font=self.f_ctrl, fill=0)
+                hit_boxes.append((bid, (bx, by0, bx1, by1), None))
+                bx = bx1 + gap_b
 
         buf = io.BytesIO()
         img.save(buf, format="PNG")

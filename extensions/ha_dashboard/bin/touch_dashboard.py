@@ -122,6 +122,7 @@ class TouchDashboardApp:
         self.running = True
         self.paused_ui = False
         self.grabbed_dev: Any = None
+        self.show_controls = str(self.cfg.get("SHOW_CONTROLS", "1")).strip() != "0"
         self.lock_mode = self._normalize_lock_mode(self.cfg.get("LOCK_MODE", "off"))
         try:
             self.lock_timeout_sec = max(15, min(600, int(self.cfg.get("LOCK_TIMEOUT_SEC", "60") or 60)))
@@ -292,6 +293,7 @@ class TouchDashboardApp:
                 telemetry=telemetry,
                 last_action=self.last_action,
                 ha_sync_str=self.ha_sync_str,
+                show_controls=self.show_controls,
             )
 
         if not flash:
@@ -374,6 +376,7 @@ class TouchDashboardApp:
             "lock_timeout_sec": self.lock_timeout_sec,
             "unlocked": self.is_unlocked(),
             "ui_lang": self.ui_lang,
+            "show_controls": bool(self.show_controls),
         }
         with self._status_lock:
             self._status_snapshot = snap
@@ -574,6 +577,19 @@ class TouchDashboardApp:
             self.lock_feedback_msg = ""
             self.last_action = i18n.t(self.ui_lang, "lock_enter_prompt")
             return (True, False)
+
+        if action == "toggle_controls":
+            self.show_controls = not self.show_controls
+            val = "1" if self.show_controls else "0"
+            self.cfg["SHOW_CONTROLS"] = val
+            try:
+                common.update_config_values({"SHOW_CONTROLS": val}, self.cfg_path)
+            except Exception as exc:
+                self.logger.warning("Failed to save SHOW_CONTROLS: %s", exc)
+            self.last_action = i18n.t(
+                self.ui_lang, "controls_shown" if self.show_controls else "controls_hidden"
+            )
+            return (True, True)
 
         if action == "tab":
             self.view_idx = int(payload)

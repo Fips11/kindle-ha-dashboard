@@ -409,6 +409,55 @@ class TestTouchDashboard(unittest.TestCase):
                 h.close()
                 app.logger.removeHandler(h)
 
+    def test_header_tap_toggles_bottom_controls_and_persists(self) -> None:
+        view = {"title": "Overview", "cards": [{"type": "tile", "entity": "light.flur"}]}
+        states = {"light.flur": {"state": "on", "attributes": {"friendly_name": "Hall"}}}
+        renderer = eink_renderer.EinkDashboardRenderer()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_shown = os.path.join(tmp, "shown.png")
+            hits_shown = renderer.render_view(
+                out_shown, [view], 0, states, {}, {}, {"batt": "80%", "fl": 8}, "OK", "12:00:00", show_controls=True
+            )
+            kinds_shown = {k for k, _r, _p in hits_shown}
+            self.assertIn("toggle_controls", kinds_shown)
+            self.assertIn("exit", kinds_shown)
+
+            out_hidden = os.path.join(tmp, "hidden.png")
+            hits_hidden = renderer.render_view(
+                out_hidden, [view], 0, states, {}, {}, {"batt": "80%", "fl": 8}, "OK", "12:00:00", show_controls=False
+            )
+            kinds_hidden = {k for k, _r, _p in hits_hidden}
+            self.assertIn("toggle_controls", kinds_hidden)
+            self.assertTrue(kinds_hidden.isdisjoint({"prev", "next", "refresh", "fl_minus", "fl_plus", "exit"}))
+            with Image.open(out_hidden) as im:
+                self.assertEqual(im.size, (eink_renderer.WIDTH, eink_renderer.HEIGHT))
+                self.assertEqual(im.mode, "L")
+
+            cfg_path = os.path.join(tmp, "config.sh")
+            log_path = os.path.join(tmp, "test.log")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(f'LOG_FILE="{log_path}"\nSHOW_CONTROLS=1\n')
+
+            app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+            app.views = [view]
+            app.hit_boxes = [("toggle_controls", (0, 0, eink_renderer.WIDTH, 72), None)]
+            self.assertTrue(app.show_controls)
+
+            redraw, flash = app.handle_gesture(100, 30, 102, 32)
+            self.assertEqual((redraw, flash), (True, True))
+            self.assertFalse(app.show_controls)
+            self.assertEqual(common.parse_config(cfg_path)["SHOW_CONTROLS"], "0")
+
+            redraw2, flash2 = app.handle_gesture(100, 30, 102, 32)
+            self.assertEqual((redraw2, flash2), (True, True))
+            self.assertTrue(app.show_controls)
+            self.assertEqual(common.parse_config(cfg_path)["SHOW_CONTROLS"], "1")
+
+            for hnd in list(app.logger.handlers):
+                hnd.close()
+                app.logger.removeHandler(hnd)
+
 
 class TestPatternLock(unittest.TestCase):
     """Tests for Android-style 3x3 pattern lock math, hashing, rendering, and app lock flow."""

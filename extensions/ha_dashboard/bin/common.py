@@ -28,6 +28,7 @@ SUPPORTED_LANGS = ("en", "de")
 
 DEFAULT_CONFIG: Dict[str, str] = {
     "UI_LANG": "en",
+    "SHOW_CONTROLS": "1",
     "HA_URL": DEFAULT_HA_URL,
     "HA_PROBE_URL": f"{DEFAULT_HA_URL}/",
     "HA_TOKEN": "",
@@ -215,6 +216,7 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
         "LOG_MAX_BYTES",
         "FALLBACK_TO_DEMO",
         "FRONTLIGHT_MAX",
+        "SHOW_CONTROLS",
     }
     formatted = {
         k: _format_shell_assignment(k, str(v), int_keys) for k, v in updates.items()

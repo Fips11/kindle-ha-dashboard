@@ -4,6 +4,8 @@
 
 # Display language on Kindle: en | de
 UI_LANG="en"
+# Show bottom control bar on startup: 1 | 0 (tap top black header bar to toggle)
+SHOW_CONTROLS=1
 
 HA_URL="http://homeassistant.local:8123"
 HA_DASHBOARD_PATH="kindle-dashboard"
