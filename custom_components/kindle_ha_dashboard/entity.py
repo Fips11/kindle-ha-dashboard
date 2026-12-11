@@ -16,7 +16,8 @@ class KindleEntity(CoordinatorEntity[KindleCoordinator]):
 
     def __init__(self, coordinator: KindleCoordinator, key: str) -> None:
         super().__init__(coordinator)
-        device_id = str(coordinator.data.get("device_id") or coordinator.config_entry.unique_id or coordinator.host)
+        data = coordinator.data or {}
+        device_id = str(data.get("device_id") or coordinator.config_entry.unique_id or coordinator.host)
         self._attr_unique_id = f"{device_id}_{key}"
 
     @property
@@ -29,8 +30,8 @@ class KindleEntity(CoordinatorEntity[KindleCoordinator]):
             identifiers={(DOMAIN, device_id)},
             connections=connections,
             manufacturer="Amazon / KUAL",
-            model=str(data.get("model") or "Kindle Paperwhite 2"),
-            name=str(data.get("name") or "Kindle Paperwhite 2"),
+            model=str(data.get("model") or "Kindle"),
+            name=str(data.get("name") or "Kindle"),
             sw_version=str(data.get("sw_version") or "1.1.0"),
             configuration_url=f"http://{self.coordinator.host}:{self.coordinator.port}/api/status",
         )

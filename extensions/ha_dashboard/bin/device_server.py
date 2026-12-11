@@ -255,7 +255,9 @@ class MdnsAnnouncer:
             logger.debug("mDNS sendto %s failed: %s", target, exc)
 
     def _run(self) -> None:
-        assert self._sock is not None
+        sock = self._sock
+        if sock is None:
+            return
         # Initial burst for rapid discovery
         for delay in (0.0, 1.0, 3.0):
             if self._stop_event.wait(delay):
@@ -277,7 +279,7 @@ class MdnsAnnouncer:
                 last_announce = now
 
             try:
-                data, _addr = self._sock.recvfrom(4096)
+                data, _addr = sock.recvfrom(4096)
             except socket.timeout:
                 continue
             except OSError:
@@ -340,6 +342,7 @@ class KindleApiServer:
 
         class _Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 5.0
 
             def log_message(self, fmt: str, *args: Any) -> None:
                 logger.debug("API %s - " + fmt, self.address_string(), *args)

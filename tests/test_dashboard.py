@@ -657,7 +657,7 @@ class TestPatternLock(unittest.TestCase):
             self.assertIsNotNone(app.pending_gesture)
 
             # 5 wrong attempts trigger 30s lockout
-            for i in range(5):
+            for _i in range(5):
                 app._handle_lock_release(0, 0, [1, 4, 7, 8])
             self.assertGreater(app.lockout_until, time.time())
             self.assertIn("30s lockout", app.lock_feedback_msg)

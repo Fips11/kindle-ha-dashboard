@@ -31,8 +31,7 @@ async def async_fetch_kindle_status(
     session = async_get_clientsession(hass)
     url = f"http://{host}:{port}/api/status"
     try:
-        async with asyncio.timeout(API_TIMEOUT):
-            resp = await session.get(url)
+        async with asyncio.timeout(API_TIMEOUT), session.get(url) as resp:
             resp.raise_for_status()
             data = await resp.json(content_type=None)
     except (aiohttp.ClientError, TimeoutError, ValueError) as err:
@@ -74,8 +73,10 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             headers["Authorization"] = f"Bearer {self.token}"
 
         try:
-            async with asyncio.timeout(API_TIMEOUT + 4):
-                resp = await session.post(url, json=payload, headers=headers)
+            async with (
+                asyncio.timeout(API_TIMEOUT + 4),
+                session.post(url, json=payload, headers=headers) as resp,
+            ):
                 if resp.status == 401:
                     raise HomeAssistantError("Unauthorized: check Kindle API_TOKEN")
                 resp.raise_for_status()
