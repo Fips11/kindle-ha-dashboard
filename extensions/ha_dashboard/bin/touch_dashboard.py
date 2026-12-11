@@ -703,7 +703,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.5.0",
+            "sw_version": "1.5.1",
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,
@@ -1411,11 +1411,20 @@ class TouchDashboardApp:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            subprocess.call(
-                ["lipc-set-prop", "com.lab126.appmgrd", "start", "app://com.lab126.booklet.home"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            if not self._pending_sleep_handoff and not self._pending_reboot:
+                rc_kual = 1
+                if os.path.exists("/opt/amazon/ebook/booklet/KUALBooklet.jar"):
+                    rc_kual = subprocess.call(
+                        ["lipc-set-prop", "com.lab126.appmgrd", "start", "app://com.mobileread.ixtab.kindlelauncher"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                if rc_kual != 0:
+                    subprocess.call(
+                        ["lipc-set-prop", "com.lab126.appmgrd", "start", "app://com.lab126.booklet.home"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
             self.paused_ui = False
 
         subprocess.call(
