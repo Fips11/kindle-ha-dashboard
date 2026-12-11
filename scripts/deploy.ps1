@@ -5,10 +5,10 @@
 
 [CmdletBinding()]
 param(
-    [string]$KindleHost = "192.168.178.58",
-    [int]$Port = 22,
-    [string]$User = "root",
-    [string]$EnvFile = "f:\Projekte\home-assistant\.env",
+    [string]$KindleHost = "",
+    [int]$Port = 0,
+    [string]$User = "",
+    [string]$EnvFile = "",
     [string]$HaUrl = "",
     [string]$HaToken = "",
     [string]$DashboardPath = "",

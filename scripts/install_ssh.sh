@@ -2,20 +2,21 @@
 # Installs or updates the ha_dashboard KUAL extension on a Kindle via SSH (Linux/macOS).
 set -euo pipefail
 
-KINDLE_HOST="192.168.178.58"
-PORT=22
-USER_NAME="root"
+KINDLE_HOST=""
+PORT=""
+USER_NAME=""
 ENV_FILE=""
 HA_URL=""
 HA_TOKEN=""
 DASHBOARD_PATH=""
 INSTALL_UPSTART=0
 RESTART_TOUCH=0
+ENV_EXPLICIT=0
 
 usage() {
   cat <<'EOF'
 Usage: install_ssh.sh [OPTIONS]
-  --host HOST              Kindle IP/Hostname (default: 192.168.178.58)
+  --host HOST              Kindle IP/Hostname (or KINDLE_HOST in .env)
   --port PORT              SSH port (default: 22)
   --user USER              SSH user (default: root)
   --env-file PATH          .env file with HOMEASSISTANT_URL & HOMEASSISTANT_TOKEN
@@ -33,7 +34,7 @@ while [[ $# -gt 0 ]]; do
     --host) KINDLE_HOST="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
     --user) USER_NAME="$2"; shift 2 ;;
-    --env-file) ENV_FILE="$2"; shift 2 ;;
+    --env-file) ENV_FILE="$2"; ENV_EXPLICIT=1; shift 2 ;;
     --ha-url) HA_URL="$2"; shift 2 ;;
     --ha-token) HA_TOKEN="$2"; shift 2 ;;
     --dashboard-path) DASHBOARD_PATH="$2"; shift 2 ;;
@@ -48,18 +49,42 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOCAL_EXT_DIR="$PROJECT_ROOT/extensions/ha_dashboard"
 REMOTE_EXT_DIR="/mnt/us/extensions/ha_dashboard"
+REPO_ENV="$PROJECT_ROOT/.env"
 
-if [[ -n "$ENV_FILE" && -f "$ENV_FILE" ]]; then
+load_env_file() {
+  local f="$1"
+  [[ -f "$f" ]] || return 0
   while IFS='=' read -r k v; do
     k="${k// /}"
     v="${v%$'\r'}"
     v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
-    if [[ "$k" == "HOMEASSISTANT_URL" && -z "$HA_URL" ]]; then
-      HA_URL="${v%/}"
-    elif [[ "$k" == "HOMEASSISTANT_TOKEN" && -z "$HA_TOKEN" ]]; then
-      HA_TOKEN="$v"
-    fi
-  done < <(grep -E '^\s*(HOMEASSISTANT_URL|HOMEASSISTANT_TOKEN)\s*=' "$ENV_FILE" || true)
+    case "$k" in
+      KINDLE_HOST) [[ -z "$KINDLE_HOST" ]] && KINDLE_HOST="$v" ;;
+      KINDLE_PORT) [[ -z "$PORT" ]] && PORT="$v" ;;
+      KINDLE_USER) [[ -z "$USER_NAME" ]] && USER_NAME="$v" ;;
+      HA_ENV_FILE) [[ "$ENV_EXPLICIT" -eq 0 && -z "$ENV_FILE" ]] && ENV_FILE="$v" ;;
+      HOMEASSISTANT_URL) [[ -z "$HA_URL" ]] && HA_URL="${v%/}" ;;
+      HOMEASSISTANT_TOKEN) [[ -z "$HA_TOKEN" ]] && HA_TOKEN="$v" ;;
+    esac
+  done < <(grep -E '^\s*[A-Za-z0-9_]+\s*=' "$f" || true)
+}
+
+load_env_file "$REPO_ENV"
+if [[ -n "$ENV_FILE" ]]; then
+  load_env_file "$ENV_FILE"
+fi
+
+PORT="${PORT:-22}"
+USER_NAME="${USER_NAME:-root}"
+
+if [[ -z "$KINDLE_HOST" ]]; then
+  echo "Bitte --host <Kindle-IP> angeben oder KINDLE_HOST in .env hinterlegen." >&2
+  exit 2
+fi
+
+if [[ -n "$DASHBOARD_PATH" && ! "$DASHBOARD_PATH" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+  echo "Ungültiger --dashboard-path (erlaubt: 1-64 Zeichen A-Z, a-z, 0-9, _, -)." >&2
+  exit 2
 fi
 
 if [[ ! -d "$LOCAL_EXT_DIR" ]]; then
@@ -77,7 +102,6 @@ lines = [
     f'mkdir -p "{remote_dir}/bin"',
     f'rm -rf "{remote_dir}/buttons.json" "{remote_dir}/upstart" "{remote_dir}/dashboard.log"',
 ]
-count = 0
 for root, dirs, files in os.walk(local_dir):
     dirs[:] = [d for d in dirs if d != "__pycache__"]
     for name in sorted(files):
@@ -91,15 +115,16 @@ for root, dirs, files in os.walk(local_dir):
             txt = fh.read().replace("\r\n", "\n")
         if rel == "config.sh":
             if ha_url:
-                txt = re.sub(r'(?m)^HA_URL=".*"$', f'HA_URL="{ha_url.rstrip("/")}"', txt)
-                txt = re.sub(r'(?m)^HA_PROBE_URL=".*"$', f'HA_PROBE_URL="{ha_url.rstrip("/")}/"', txt)
+                safe_url = ha_url.rstrip("/").replace('"', '').replace('$', '').replace('`', '')
+                txt = re.sub(r'(?m)^HA_URL=.*$', f'HA_URL="{safe_url}"', txt)
+                txt = re.sub(r'(?m)^HA_PROBE_URL=.*$', f'HA_PROBE_URL="{safe_url}/"', txt)
             if ha_token:
-                txt = re.sub(r'(?m)^HA_TOKEN=".*"$', f'HA_TOKEN="{ha_token}"', txt)
+                safe_tok = ha_token.replace("'", "")
+                txt = re.sub(r'(?m)^HA_TOKEN=.*$', f"HA_TOKEN='{safe_tok}'", txt)
             if dash_path:
-                txt = re.sub(r'(?m)^HA_DASHBOARD_PATH=".*"$', f'HA_DASHBOARD_PATH="{dash_path}"', txt)
+                txt = re.sub(r'(?m)^HA_DASHBOARD_PATH=.*$', f'HA_DASHBOARD_PATH="{dash_path}"', txt)
         b64 = base64.b64encode(txt.encode("utf-8")).decode("ascii")
         lines.append(f'mkdir -p "{rparent}" && printf "%s" "{b64}" | base64 -d > "{rpath}"')
-        count += 1
 
 lines.append(f'chmod +x "{remote_dir}/bin/"*.sh "{remote_dir}/bin/"*.py')
 if inst_up == "1":

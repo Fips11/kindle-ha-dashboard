@@ -2,6 +2,15 @@
 
 Native **KUAL-Erweiterung** + **Home Assistant Custom Integration** für gejailbreakte Kindle-E-Reader (`FW 5.x`, Python 3.9+ + FBInk): synchronisiert ein HA-Storage-Dashboard (`kindle-dashboard`) per WebSocket/REST/History, passt Layout, Schriftarten, Touch-Achsen und WLAN-Interface automatisch an das jeweilige Kindle-Modell an und stellt den Kindle über HTTP (`:8099`) sowie mDNS/Zeroconf (`_kindle-ha._tcp.local.`) als vollwertiges HA-Gerät (`16` Entitäten) bereit.
 
+## Voraussetzungen
+- **Kindle (`FW 5.x`):**
+  - Jailbreak + **KUAL** + **MRPI**
+  - **NiLuJe Python 3** (`/mnt/us/python3`, bringt `Pillow`, `requests`, `certifi`, `libevdev` mit)
+  - **FBInk** mit Bild-Unterstützung (`Image=Yes`, z. B. aus **USBNetwork**, für Weg B zusätzlich SSH-Server aktiv)
+- **Home Assistant (`>= 2025.1`):**
+  - **Long-Lived Access Token** eines **dedizierten Nicht-Admin-Benutzers** (siehe Abschnitt *Sicherheit*)
+  - Optional (empfohlen): ein eigenes E-Ink-Dashboard mit URL-Pfad `kindle-dashboard`
+
 ## Multi-Geräte-Kompatibilität (Auto-Erkennung)
 - **Auflösung & Skalierung:** Liest `viewWidth`/`viewHeight`/`deviceName` aus `fbink -e` (Fallback `fb0` / `758×1024`) und skaliert Kacheln, Schriften, Diagramme sowie Wischschwellen proportional (z. B. `600×800`, `758×1024`, `1072×1448`, `1264×1680`).
 - **FBInk & Fonts:** Sucht bevorzugt ein `fbink`-Binary mit PNG-Support (`Image=Yes`) und TrueType-Fonts aus `extensions/ha_dashboard/fonts/`, KOReader (`/mnt/us/koreader/fonts/noto/`) oder Kindle-Stock-Fonts (`/usr/java/lib/fonts/`).
@@ -12,6 +21,7 @@ Native **KUAL-Erweiterung** + **Home Assistant Custom Integration** für gejailb
 
 ```text
 kindle-ha-dashboard/
+├── .env.example                # Vorlage für lokale Zugangsdaten & Host-IPs (.env wird ignoriert)
 ├── custom_components/
 │   └── kindle_ha_dashboard/    # HA Custom Integration (Zeroconf, ConfigFlow, 16 Entities)
 ├── extensions/ha_dashboard/    # Zielordner auf dem Kindle (/mnt/us/extensions/ha_dashboard/)
@@ -38,7 +48,7 @@ kindle-ha-dashboard/
 
 ## Installation (Windows & Linux)
 
-Das Repository enthält **keine Geheimnisse** (`HA_TOKEN=""`, `API_TOKEN=""` in `extensions/ha_dashboard/config.sh`).
+Das Repository enthält **keine Geheimnisse** (`HA_TOKEN=""`, `API_TOKEN=""` in `extensions/ha_dashboard/config.sh`). Für den bequemen Eigenbetrieb kannst du `.env.example` nach `.env` kopieren (wird durch `.gitignore` ignoriert).
 
 ### Weg A: Über USB-Kabel (ohne SSH, alle Betriebssysteme)
 Kindle im USB-Massenspeicher-Modus anschließen und je nach System ausführen:
@@ -58,23 +68,23 @@ Danach Kindle sauber auswerfen, auf dem Kindle **KUAL → HA Dashboard → Touch
 ### Weg B: Über SSH (inkl. Autostart-Einrichtung)
 
 ```powershell
-# Windows (nutzt z. B. f:\Projekte\home-assistant\.env oder -HaUrl / -HaToken)
-powershell -ExecutionPolicy Bypass -File .\scripts\install_ssh.ps1 -KindleHost 192.168.178.58 -InstallUpstart -RestartTouch
+# Windows (nutzt .env oder explizite Parameter)
+powershell -ExecutionPolicy Bypass -File .\scripts\install_ssh.ps1 -KindleHost 192.168.1.50 -EnvFile .\.env -InstallUpstart -RestartTouch
 ```
 
 ```bash
 # Linux / macOS
-./scripts/install_ssh.sh --host 192.168.178.58 --env-file ~/.ha.env --install-upstart --restart-touch
+./scripts/install_ssh.sh --host 192.168.1.50 --env-file ./.env --install-upstart --restart-touch
 ```
 
 ### Nachträglicher Autostart (nach USB- oder SSH-Installation)
 - **Direkt auf dem Kindle:** KUAL → *HA Dashboard* → *Autostart-Dienst installieren* (bzw. im Kindle-Terminal `/bin/sh /mnt/us/extensions/ha_dashboard/bin/install_autostart.sh install`).
 - **Per SSH vom PC:**
   ```powershell
-  powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1 -KindleHost 192.168.178.58 -Action install
+  powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1 -KindleHost 192.168.1.50 -Action install
   ```
   ```bash
-  ./scripts/install_autostart.sh --host 192.168.178.58 --action install
+  ./scripts/install_autostart.sh --host 192.168.1.50 --action install
   ```
 
 ### Home Assistant Integration installieren
@@ -86,10 +96,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_ssh.ps1 -KindleHost 1
 
 #### Option 2: Direkt per Deploy-Skript (Entwicklung / LAN)
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\deploy_ha_component.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\deploy_ha_component.ps1 -HaHost homeassistant.local -User root
 ```
 ```bash
-./scripts/deploy_ha_component.sh
+./scripts/deploy_ha_component.sh --host homeassistant.local --user root
 ```
 
 ### Release- & Veröffentlichungs-Checkliste (GitHub / HACS)
@@ -102,6 +112,13 @@ Das Repository enthält bereits `hacs.json`, `LICENSE` (MIT), `issue_tracker` in
 2. Auf GitHub ein Release für `v1.1.0` veröffentlichen.
 3. *(Optional für den offiziellen HACS-Standardkatalog)* Icon/Logo in `home-assistant/brands` einreichen, danach `ignore: brands` in `.github/workflows/validate.yml` entfernen und einen PR bei `hacs/default` öffnen.
 
+## Sicherheit
+- **Dedizierter HA-Benutzer ohne Adminrechte:** `HA_TOKEN` liegt auf dem Kindle im Klartext auf FAT32 (`/mnt/us/extensions/ha_dashboard/config.sh`). Erstelle in Home Assistant einen **eigenen Nicht-Admin-Account** (z. B. `kindle`, *„Nur lokaler Zugriff“*) und erzeuge das Long-Lived Access Token ausschließlich dort.
+- **Lokale Device-API (`:8099`) schützen:** Port `8099` **niemals ins Internet** weiterleiten. In geteilten oder Gastnetzen in `config.sh` ein `API_TOKEN` setzen (und beim Einrichten in HA angeben): `POST /api/control` prüft dann das Bearer-Token in konstanter Zeit; `GET /api/status` bleibt für LAN-Discovery/Polling lesbar. Sowohl `:8099` als auch `http://` zu HA sind unverschlüsselt und nur fürs vertrauenswürdige Heimnetz (oder HTTPS für `HA_URL`) gedacht.
+- **Kein physischer Zugriff auf kritische Entitäten:** Alle im Dashboard (`kindle-dashboard`) verknüpften Schalter/Skripte lassen sich ohne Login am Display antippen — keine Türschlösser (`lock`), Alarmanlagen oder Garagentore dort einbinden.
+- **Kindle-Zugänge härten:** Nach dem Setup unverschlüsseltes Telnet (`:23`) sowie passwortloses KOReader-SSH (`:2222`) deaktivieren und SSH-Zugang nur per Public-Key (`authorized_keys`) erlauben.
+- **Physischer USB-Zugriff & Root-Ausführung:** KUAL-Erweiterungen und `/etc/upstart/ha-dashboard.conf` starten Skripte auf `/mnt/us` als `root`. Wer physischen USB-Zugriff auf das Gerät hat, kann Dateien auf `/mnt/us` verändern. `HA_DASHBOARD_PATH` wird bei Remote-Updates über `set_config` strikt auf `[A-Za-z0-9_-]{1,64}` validiert und Single-Quoted geschrieben, um Shell-Injection zu verhindern.
+
 ## Tests & Logging
 
 ```powershell
@@ -109,7 +126,7 @@ Das Repository enthält bereits `hacs.json`, `LICENSE` (MIT), `issue_tracker` in
 python -m unittest discover -s .\tests -v
 
 # Live-Self-Test auf dem Kindle
-ssh -p 22 root@192.168.178.58 "python3 /mnt/us/extensions/ha_dashboard/bin/touch_dashboard.py --self-test"
+ssh -p 22 root@192.168.1.50 "python3 /mnt/us/extensions/ha_dashboard/bin/touch_dashboard.py --self-test"
 ```
 
 Laufzeitlogs schreiben in den RAM (`/tmp/ha_dashboard.log`, max. `256 KB`), um `/mnt/us` zu schonen.

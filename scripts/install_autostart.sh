@@ -2,15 +2,15 @@
 # Installs, uninstalls, or checks Upstart autostart on the Kindle via SSH (Linux/macOS).
 set -euo pipefail
 
-KINDLE_HOST="192.168.178.58"
-PORT=22
-USER_NAME="root"
+KINDLE_HOST=""
+PORT=""
+USER_NAME=""
 ACTION="install"
 
 usage() {
   cat <<'EOF'
 Usage: install_autostart.sh [OPTIONS]
-  --host HOST                 Kindle IP/Hostname (default: 192.168.178.58)
+  --host HOST                 Kindle IP/Hostname (or KINDLE_HOST in .env)
   --port PORT                 SSH port (default: 22)
   --user USER                 SSH user (default: root)
   --action {install|uninstall|status}   Action to execute (default: install)
@@ -28,6 +28,27 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ENV="$(cd "$SCRIPT_DIR/.." && pwd)/.env"
+if [[ -f "$REPO_ENV" ]]; then
+  while IFS='=' read -r k v; do
+    k="${k// /}"; v="${v%$'\r'}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+    case "$k" in
+      KINDLE_HOST) [[ -z "$KINDLE_HOST" ]] && KINDLE_HOST="$v" ;;
+      KINDLE_PORT) [[ -z "$PORT" ]] && PORT="$v" ;;
+      KINDLE_USER) [[ -z "$USER_NAME" ]] && USER_NAME="$v" ;;
+    esac
+  done < <(grep -E '^\s*[A-Za-z0-9_]+\s*=' "$REPO_ENV" || true)
+fi
+
+PORT="${PORT:-22}"
+USER_NAME="${USER_NAME:-root}"
+
+if [[ -z "$KINDLE_HOST" ]]; then
+  echo "Bitte --host <Kindle-IP> angeben oder KINDLE_HOST in .env hinterlegen." >&2
+  exit 2
+fi
 
 case "$ACTION" in
   install|uninstall|status) ;;

@@ -18,9 +18,10 @@ EXT_DIR = "/mnt/us/extensions/ha_dashboard"
 CFG_FILE = os.path.join(EXT_DIR, "config.sh")
 DEFAULT_LOG_FILE = "/tmp/ha_dashboard.log"
 DEFAULT_LOG_MAX_BYTES = 262144
-DEFAULT_HA_URL = "http://192.168.178.204"
+DEFAULT_HA_URL = "http://homeassistant.local:8123"
 FONT_BOLD = "/mnt/us/koreader/fonts/noto/NotoSans-Bold.ttf"
 FONT_REG = "/mnt/us/koreader/fonts/noto/NotoSans-Regular.ttf"
+DASHBOARD_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 DEFAULT_CONFIG: Dict[str, str] = {
     "HA_URL": DEFAULT_HA_URL,
@@ -151,13 +152,31 @@ def atomic_write_text(path: str, text: str) -> None:
     atomic_write_bytes(path, text.encode("utf-8"))
 
 
-def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> None:
-    """Update or append KEY=\"VALUE\" entries in config.sh atomically, preserving comments."""
-    existing_lines = []
-    if cfg_path and os.path.exists(cfg_path):
-        with open(cfg_path, "r", encoding="utf-8", errors="replace") as fh:
-            existing_lines = fh.read().splitlines()
+def validate_dashboard_path(path: str) -> str:
+    """Validate HA Lovelace dashboard url_path against safe identifier characters."""
+    clean = str(path or "").strip()
+    if not DASHBOARD_PATH_RE.fullmatch(clean):
+        raise ValueError(
+            "Ungültiger Dashboard-Pfad (erlaubt: 1-64 Zeichen A-Z, a-z, 0-9, _, -)"
+        )
+    return clean
 
+
+def _format_shell_assignment(key: str, val: str, int_keys: set[str]) -> str:
+    """Format a safe POSIX /bin/sh assignment using single quotes for non-integers."""
+    val_str = str(val)
+    if any(ch in val_str for ch in ("\r", "\n", "\x00")):
+        raise ValueError(f"Ungültige Steuerzeichen in Konfigurationswert für {key}")
+    if key == "HA_DASHBOARD_PATH":
+        val_str = validate_dashboard_path(val_str)
+    if key in int_keys and val_str.isdigit():
+        return f"{key}={val_str}"
+    escaped = val_str.replace("'", "'\"'\"'")
+    return f"{key}='{escaped}'"
+
+
+def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> None:
+    """Update or append safe POSIX shell entries in config.sh atomically."""
     int_keys = {
         "REFRESH_INTERVAL_SEC",
         "API_PORT",
@@ -166,7 +185,16 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
         "FALLBACK_TO_DEMO",
         "FRONTLIGHT_MAX",
     }
-    remaining = dict(updates)
+    formatted = {
+        k: _format_shell_assignment(k, str(v), int_keys) for k, v in updates.items()
+    }
+
+    existing_lines = []
+    if cfg_path and os.path.exists(cfg_path):
+        with open(cfg_path, "r", encoding="utf-8", errors="replace") as fh:
+            existing_lines = fh.read().splitlines()
+
+    remaining = dict(formatted)
     new_lines = []
     for line in existing_lines:
         stripped = line.strip()
@@ -174,21 +202,13 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
         if stripped and not stripped.startswith("#") and "=" in stripped:
             key = stripped.split("=", 1)[0].strip()
             if key in remaining:
-                val_str = str(remaining.pop(key)).replace('"', "")
-                if key in int_keys and val_str.isdigit():
-                    new_lines.append(f"{key}={val_str}")
-                else:
-                    new_lines.append(f'{key}="{val_str}"')
+                new_lines.append(remaining.pop(key))
                 replaced = True
         if not replaced:
             new_lines.append(line)
 
-    for key, val in remaining.items():
-        val_str = str(val).replace('"', "")
-        if key in int_keys and val_str.isdigit():
-            new_lines.append(f"{key}={val_str}")
-        else:
-            new_lines.append(f'{key}="{val_str}"')
+    for _key, assignment in remaining.items():
+        new_lines.append(assignment)
 
     atomic_write_text(cfg_path, "\n".join(new_lines) + "\n")
 

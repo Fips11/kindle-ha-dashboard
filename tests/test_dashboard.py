@@ -8,6 +8,7 @@ import socket
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -87,6 +88,20 @@ class TestCommon(unittest.TestCase):
             with open(cfg_path, "r", encoding="utf-8") as fh:
                 raw = fh.read()
             self.assertIn("# Kommentar", raw)
+            self.assertIn("HA_DASHBOARD_PATH='new-dash'", raw)
+
+            with self.assertRaises(ValueError):
+                common.update_config_values({"HA_DASHBOARD_PATH": "$(id)"}, cfg_path=cfg_path)
+            with self.assertRaises(ValueError):
+                common.update_config_values({"HA_URL": "http://x\nrm -rf /"}, cfg_path=cfg_path)
+
+    def test_validate_dashboard_path(self) -> None:
+        self.assertEqual(common.validate_dashboard_path("kindle-dashboard"), "kindle-dashboard")
+        self.assertEqual(common.validate_dashboard_path("default"), "default")
+        self.assertEqual(common.validate_dashboard_path("my_view-2"), "my_view-2")
+        for bad in ("", "  ", "$(id)", "`id`", "a;b", "a/b", "a b", "x" * 65):
+            with self.assertRaises(ValueError):
+                common.validate_dashboard_path(bad)
 
     def test_parse_fbink_eval_and_touch_scaling(self) -> None:
         pw2 = "viewWidth=758;viewHeight=1024;DPI=212;deviceName='PaperWhite 2';deviceCodename='Pinot';"
@@ -121,11 +136,11 @@ class TestDeviceServer(unittest.TestCase):
 
     def test_mdns_response_and_query_parser(self) -> None:
         pkt = device_server.build_mdns_response(
-            ip="192.168.178.58",
+            ip="192.0.2.58",
             port=8099,
-            txt_kv={"id": "90D42201", "path": "/api/status"},
-            instance_fqdn="Kindle-PW2-90D42201._kindle-ha._tcp.local.",
-            host_fqdn="kindle-pw2-90d42201.local.",
+            txt_kv={"id": "TEST0001", "path": "/api/status"},
+            instance_fqdn="Kindle-TEST0001._kindle-ha._tcp.local.",
+            host_fqdn="kindle-test0001.local.",
             ttl=120,
         )
         _txid, flags, qdcount, ancount, nscount, arcount = struct.unpack("!HHHHHH", pkt[:12])
@@ -134,7 +149,7 @@ class TestDeviceServer(unittest.TestCase):
         self.assertEqual(ancount, 5)
         self.assertEqual((nscount, arcount), (0, 0))
         self.assertIn(b"_kindle-ha", pkt)
-        self.assertIn(socket.inet_aton("192.168.178.58"), pkt)
+        self.assertIn(socket.inet_aton("192.0.2.58"), pkt)
 
         query_pkt = (
             struct.pack("!HHHHHH", 0, 0x0000, 1, 0, 0, 0)
@@ -146,7 +161,7 @@ class TestDeviceServer(unittest.TestCase):
         self.assertEqual(device_server.parse_mdns_queries(pkt), [])
 
     def test_http_api_status_control_and_auth(self) -> None:
-        state = {"device_id": "90D42201", "frontlight": 12}
+        state = {"device_id": "TEST0001", "frontlight": 12}
 
         def get_status() -> dict:
             return dict(state)
@@ -169,7 +184,7 @@ class TestDeviceServer(unittest.TestCase):
             with urllib.request.urlopen(f"{base}/api/status", timeout=3) as resp:
                 self.assertEqual(resp.status, 200)
                 data = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(data["device_id"], "90D42201")
+                self.assertEqual(data["device_id"], "TEST0001")
 
             req_unauth = urllib.request.Request(
                 f"{base}/api/control",
@@ -361,6 +376,26 @@ class TestTouchDashboard(unittest.TestCase):
             # Oldest 4 fresh entries (idx 0..3) should be evicted; newest should remain
             self.assertNotIn((0, 24, ("sensor.s0",)), app.history_cache)
             self.assertIn((0, 24, (f"sensor.s{total_fresh - 1}",)), app.history_cache)
+            for h in list(app.logger.handlers):
+                h.close()
+                app.logger.removeHandler(h)
+
+    def test_set_config_rejects_shell_injection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.sh")
+            log_path = os.path.join(tmp, "test.log")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(f'LOG_FILE="{log_path}"\nHA_DASHBOARD_PATH="kindle-dashboard"\n')
+
+            app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+            app.views = [{"title": "Übersicht", "cards": []}]
+            done = threading.Event()
+            box: dict = {}
+            app._cmd_queue.put(({"action": "set_config", "ha_dashboard_path": "$(id)"}, done, box))
+            app._process_pending_commands()
+            self.assertTrue(done.is_set())
+            self.assertFalse(box.get("ok"))
+            self.assertEqual(app.cfg["HA_DASHBOARD_PATH"], "kindle-dashboard")
             for h in list(app.logger.handlers):
                 h.close()
                 app.logger.removeHandler(h)

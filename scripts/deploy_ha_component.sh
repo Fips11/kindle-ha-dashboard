@@ -2,16 +2,16 @@
 # Deploys custom_components/kindle_ha_dashboard to Home Assistant via SSH + sudo (Linux/macOS).
 set -euo pipefail
 
-HA_HOST="192.168.178.204"
-PORT=22
-USER_NAME="fips"
+HA_HOST=""
+PORT=""
+USER_NAME=""
 
 usage() {
   cat <<'EOF'
 Usage: deploy_ha_component.sh [OPTIONS]
-  --host HOST    Home Assistant host/IP (default: 192.168.178.204)
+  --host HOST    Home Assistant host/IP (or HA_SSH_HOST in .env)
   --port PORT    SSH port (default: 22)
-  --user USER    SSH user with sudo permissions (default: fips)
+  --user USER    SSH user with sudo permissions (default: root)
   -h, --help     Show help
 EOF
 }
@@ -29,6 +29,26 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOCAL_COMP_DIR="$PROJECT_ROOT/custom_components/kindle_ha_dashboard"
+REPO_ENV="$PROJECT_ROOT/.env"
+
+if [[ -f "$REPO_ENV" ]]; then
+  while IFS='=' read -r k v; do
+    k="${k// /}"; v="${v%$'\r'}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+    case "$k" in
+      HA_SSH_HOST) [[ -z "$HA_HOST" ]] && HA_HOST="$v" ;;
+      HA_SSH_PORT) [[ -z "$PORT" ]] && PORT="$v" ;;
+      HA_SSH_USER) [[ -z "$USER_NAME" ]] && USER_NAME="$v" ;;
+    esac
+  done < <(grep -E '^\s*[A-Za-z0-9_]+\s*=' "$REPO_ENV" || true)
+fi
+
+PORT="${PORT:-22}"
+USER_NAME="${USER_NAME:-root}"
+
+if [[ -z "$HA_HOST" ]]; then
+  echo "Bitte --host <HA-IP> angeben oder HA_SSH_HOST in .env hinterlegen." >&2
+  exit 2
+fi
 
 if [[ ! -d "$LOCAL_COMP_DIR" ]]; then
   echo "Component directory not found: $LOCAL_COMP_DIR" >&2

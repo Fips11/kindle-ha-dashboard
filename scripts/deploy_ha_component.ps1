@@ -4,13 +4,14 @@
 .DESCRIPTION
     Transfers all files with UNIX LF via Base64 into /config/custom_components/kindle_ha_dashboard
     (or /homeassistant/custom_components/kindle_ha_dashboard if /config does not exist).
+    Reads HA_SSH_HOST, HA_SSH_PORT, and HA_SSH_USER from .env if not passed on CLI.
 #>
 
 [CmdletBinding()]
 param(
-    [string]$HaHost = "192.168.178.204",
-    [int]$Port = 22,
-    [string]$User = "fips"
+    [string]$HaHost = "",
+    [int]$Port = 0,
+    [string]$User = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,6 +21,28 @@ $LocalCompDir = Join-Path $ProjectRoot "custom_components\kindle_ha_dashboard"
 
 if (-not (Test-Path $LocalCompDir)) {
     throw "Custom component directory not found: $LocalCompDir"
+}
+
+$repoEnvPath = Join-Path $ProjectRoot ".env"
+$repoEnv = @{}
+if (Test-Path $repoEnvPath) {
+    foreach ($line in (Get-Content $repoEnvPath -Encoding UTF8)) {
+        $t = $line.Trim()
+        if (-not $t -or $t.StartsWith("#") -or -not $t.Contains("=")) { continue }
+        $idx = $t.IndexOf("=")
+        $repoEnv[$t.Substring(0, $idx).Trim()] = $t.Substring($idx + 1).Trim().Trim('"').Trim("'")
+    }
+}
+
+if (-not $HaHost) { $HaHost = $repoEnv["HA_SSH_HOST"] }
+if (-not $HaHost) {
+    throw "Bitte -HaHost <HA-IP/Hostname> angeben oder HA_SSH_HOST in .env hinterlegen."
+}
+if ($Port -le 0) {
+    $Port = if ($repoEnv["HA_SSH_PORT"] -match "^\d+$") { [int]$repoEnv["HA_SSH_PORT"] } else { 22 }
+}
+if (-not $User) {
+    $User = if ($repoEnv["HA_SSH_USER"]) { $repoEnv["HA_SSH_USER"] } else { "root" }
 }
 
 $files = Get-ChildItem -Path $LocalCompDir -Recurse -File | Where-Object {

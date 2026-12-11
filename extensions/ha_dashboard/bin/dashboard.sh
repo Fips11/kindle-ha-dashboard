@@ -10,7 +10,7 @@ PYTHON=""
 WLAN_IFACE=""
 
 # Defaults, werden durch config.sh überschrieben
-HA_URL="http://192.168.178.204"
+HA_URL="http://homeassistant.local:8123"
 HA_PROBE_URL=""
 DASHBOARD_URL=""
 AUTH_HEADER=""

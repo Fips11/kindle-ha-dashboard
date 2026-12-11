@@ -404,7 +404,7 @@ class TouchDashboardApp:
                         updates["REFRESH_INTERVAL_SEC"] = str(iv)
                         reset_timer = True
                     if "ha_dashboard_path" in cmd and cmd["ha_dashboard_path"] is not None:
-                        dpath = str(cmd["ha_dashboard_path"]).strip() or "kindle-dashboard"
+                        dpath = common.validate_dashboard_path(str(cmd["ha_dashboard_path"]))
                         if dpath != self.cfg.get("HA_DASHBOARD_PATH"):
                             reload_dash = True
                         self.cfg["HA_DASHBOARD_PATH"] = dpath

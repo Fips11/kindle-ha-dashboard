@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
 import json
 import logging
 import os
@@ -356,7 +357,8 @@ class KindleApiServer:
                 if not parent.api_token:
                     return True
                 hdr = (self.headers.get("Authorization") or "").strip()
-                return hdr == f"Bearer {parent.api_token}"
+                expected = f"Bearer {parent.api_token}"
+                return hmac.compare_digest(hdr.encode("utf-8"), expected.encode("utf-8"))
 
             def do_GET(self) -> None:  # noqa: N802
                 if self.path.split("?", 1)[0] != "/api/status":

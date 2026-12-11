@@ -1,18 +1,18 @@
-<#
+﻿<#
 .SYNOPSIS
     Installs or updates the ha_dashboard KUAL extension on a Kindle via SSH.
 .DESCRIPTION
     Transfers extensions\ha_dashboard\ via Windows OpenSSH using Base64 with UNIX LF
-    normalization. Reads HOMEASSISTANT_URL and HOMEASSISTANT_TOKEN from .env (or parameters)
-    and injects them ONLY into the remote /mnt/us/extensions/ha_dashboard/config.sh.
+    normalization. Reads connection settings & HOMEASSISTANT_URL/TOKEN from local .env
+    (or -EnvFile / CLI parameters) and injects secrets ONLY into the remote config.sh.
 #>
 
 [CmdletBinding()]
 param(
-    [string]$KindleHost = "192.168.178.58",
-    [int]$Port = 22,
-    [string]$User = "root",
-    [string]$EnvFile = "f:\Projekte\home-assistant\.env",
+    [string]$KindleHost = "",
+    [int]$Port = 0,
+    [string]$User = "",
+    [string]$EnvFile = "",
     [string]$HaUrl = "",
     [string]$HaToken = "",
     [string]$DashboardPath = "",
@@ -30,19 +30,52 @@ if (-not (Test-Path $LocalExtDir)) {
     throw "Extension directory not found: $LocalExtDir"
 }
 
-$resolvedUrl = ""
-$resolvedToken = ""
-if ($EnvFile -and (Test-Path $EnvFile)) {
-    foreach ($line in (Get-Content $EnvFile -Encoding UTF8)) {
-        if ($line -match "^\s*HOMEASSISTANT_URL\s*=\s*(.+)$") {
-            $resolvedUrl = $matches[1].Trim().Trim('"').Trim("'").TrimEnd("/")
-        } elseif ($line -match "^\s*HOMEASSISTANT_TOKEN\s*=\s*(.+)$") {
-            $resolvedToken = $matches[1].Trim().Trim('"').Trim("'")
+function Read-DotEnvFile([string]$Path) {
+    $map = @{}
+    if ($Path -and (Test-Path $Path)) {
+        foreach ($line in (Get-Content $Path -Encoding UTF8)) {
+            $t = $line.Trim()
+            if (-not $t -or $t.StartsWith("#") -or -not $t.Contains("=")) { continue }
+            $idx = $t.IndexOf("=")
+            $k = $t.Substring(0, $idx).Trim()
+            $v = $t.Substring($idx + 1).Trim().Trim('"').Trim("'")
+            $map[$k] = $v
         }
     }
+    return $map
 }
+
+$repoEnvPath = Join-Path $ProjectRoot ".env"
+$repoEnv = Read-DotEnvFile $repoEnvPath
+
+if (-not $KindleHost) { $KindleHost = $repoEnv["KINDLE_HOST"] }
+if (-not $KindleHost) {
+    throw "Bitte -KindleHost <IP/Hostname> angeben oder KINDLE_HOST in .env hinterlegen."
+}
+if ($Port -le 0) {
+    $Port = if ($repoEnv["KINDLE_PORT"] -match "^\d+$") { [int]$repoEnv["KINDLE_PORT"] } else { 22 }
+}
+if (-not $User) {
+    $User = if ($repoEnv["KINDLE_USER"]) { $repoEnv["KINDLE_USER"] } else { "root" }
+}
+
+if (-not $PSBoundParameters.ContainsKey("EnvFile")) {
+    if ($repoEnv["HA_ENV_FILE"]) {
+        $EnvFile = $repoEnv["HA_ENV_FILE"]
+    } elseif (Test-Path $repoEnvPath) {
+        $EnvFile = $repoEnvPath
+    }
+}
+
+$haEnv = Read-DotEnvFile $EnvFile
+$resolvedUrl = if ($haEnv["HOMEASSISTANT_URL"]) { $haEnv["HOMEASSISTANT_URL"].TrimEnd("/") } elseif ($repoEnv["HOMEASSISTANT_URL"]) { $repoEnv["HOMEASSISTANT_URL"].TrimEnd("/") } else { "" }
+$resolvedToken = if ($haEnv["HOMEASSISTANT_TOKEN"]) { $haEnv["HOMEASSISTANT_TOKEN"] } elseif ($repoEnv["HOMEASSISTANT_TOKEN"]) { $repoEnv["HOMEASSISTANT_TOKEN"] } else { "" }
+
 if ($HaUrl) { $resolvedUrl = $HaUrl.Trim().TrimEnd("/") }
 if ($HaToken) { $resolvedToken = $HaToken.Trim() }
+if ($DashboardPath -and ($DashboardPath -notmatch "^[A-Za-z0-9_-]{1,64}$")) {
+    throw "Ungültiger -DashboardPath (erlaubt: 1-64 Zeichen A-Z, a-z, 0-9, _, -)."
+}
 
 $files = Get-ChildItem -Path $LocalExtDir -Recurse -File | Where-Object {
     $_.FullName -notmatch "\\__pycache__(\\|$)" -and $_.Extension -notmatch "^\.(pyc|pyo|log)$"
@@ -64,14 +97,16 @@ foreach ($f in $files) {
 
     if ($rel -eq "config.sh") {
         if ($resolvedUrl) {
-            $lf = [regex]::Replace($lf, '(?m)^HA_URL=".*"$', "HA_URL=`"$resolvedUrl`"")
-            $lf = [regex]::Replace($lf, '(?m)^HA_PROBE_URL=".*"$', "HA_PROBE_URL=`"$resolvedUrl/`"")
+            $safeUrl = $resolvedUrl.Replace('"', '').Replace('$', '').Replace('`', '')
+            $lf = [regex]::Replace($lf, '(?m)^HA_URL=.*$', "HA_URL=`"$safeUrl`"")
+            $lf = [regex]::Replace($lf, '(?m)^HA_PROBE_URL=.*$', "HA_PROBE_URL=`"$safeUrl/`"")
         }
         if ($resolvedToken) {
-            $lf = [regex]::Replace($lf, '(?m)^HA_TOKEN=".*"$', "HA_TOKEN=`"$resolvedToken`"")
+            $safeTok = $resolvedToken.Replace("'", "")
+            $lf = [regex]::Replace($lf, '(?m)^HA_TOKEN=.*$', "HA_TOKEN='$safeTok'")
         }
         if ($DashboardPath) {
-            $lf = [regex]::Replace($lf, '(?m)^HA_DASHBOARD_PATH=".*"$', "HA_DASHBOARD_PATH=`"$DashboardPath`"")
+            $lf = [regex]::Replace($lf, '(?m)^HA_DASHBOARD_PATH=.*$', "HA_DASHBOARD_PATH=`"$DashboardPath`"")
         }
     }
 
