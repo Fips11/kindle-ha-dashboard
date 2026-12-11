@@ -2,6 +2,14 @@
   "config": {
     "step": {
       "user": {
+        "title": "Kindle HA E-Ink Dashboard auswählen",
+        "description": "Wähle einen im lokalen Netzwerk gefundenen Kindle aus oder gib die IP-Adresse manuell ein.",
+        "data": {
+          "device": "Kindle-Gerät",
+          "access_token": "API-Token (optional)"
+        }
+      },
+      "manual": {
         "title": "Kindle HA E-Ink Dashboard verbinden",
         "description": "Verbindung zum lokalen HTTP-Endpunkt auf dem Kindle konfigurieren.",
         "data": {

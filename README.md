@@ -117,7 +117,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\deploy_ha_component.ps1 -HaHo
 ./scripts/deploy_ha_component.sh --host homeassistant.local --user root
 ```
 
-On the same subnet, Home Assistant discovers the Kindle via Zeroconf under `Settings -> Devices & services`. Across a VPN or separate VLAN, add the integration manually with the Kindle IP and port `8099`.
+On the same subnet, Home Assistant discovers the Kindle via Zeroconf under `Settings -> Devices & services` (and the manual `Add integration` flow also scans mDNS to list discovered Kindles). Across a VPN or separate VLAN, pick manual entry with the Kindle IP and port `8099`.
 
 ## 3x3 Pattern Lock
 

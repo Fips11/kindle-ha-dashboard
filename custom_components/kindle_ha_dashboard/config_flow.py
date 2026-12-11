@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import voluptuous as vol
+from zeroconf import ServiceStateChange
+from zeroconf.asyncio import AsyncServiceBrowser
 
+from homeassistant.components import zeroconf as ha_zeroconf
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
-from homeassistant.const import CONF_ACCESS_TOKEN, CONF_HOST, CONF_PORT
-from homeassistant.core import callback
+from homeassistant.const import CONF_ACCESS_TOKEN, CONF_DEVICE, CONF_HOST, CONF_PORT
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import selector
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
@@ -21,12 +25,15 @@ from .const import (
     DEFAULT_DASHBOARD_PATH,
     DEFAULT_PORT,
     DOMAIN,
+    MANUAL_DEVICE_KEY,
+    ZEROCONF_SERVICE_TYPE,
     normalize_ha_url,
     validate_dashboard_path,
 )
 from .coordinator import KindleCoordinator, async_fetch_kindle_status, async_resolve_default_ha_url
 
 PORT_VALIDATOR = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
+DISCOVERY_SCAN_SECONDS = 1.5
 
 
 def _clean_host(raw: Any) -> str:
@@ -39,6 +46,75 @@ def _clean_host(raw: Any) -> str:
     return host.split("/", 1)[0].strip()
 
 
+def _manual_entry_label(language: str | None) -> str:
+    """Return localized label for manual IP entry fallback in the device picker."""
+    if str(language or "").lower().startswith("de"):
+        return "IP-Adresse manuell eingeben..."
+    return "Enter IP address manually..."
+
+
+async def async_discover_kindles(
+    hass: HomeAssistant,
+    exclude_ids: set[str | None] | None = None,
+    timeout: float = DISCOVERY_SCAN_SECONDS,
+) -> dict[str, dict[str, Any]]:
+    """Briefly browse mDNS for unconfigured Kindle dashboards on the local network."""
+    excluded = {str(x).upper() for x in (exclude_ids or set()) if x}
+    found_names: set[str] = set()
+    try:
+        aiozc = await ha_zeroconf.async_get_async_instance(hass)
+    except Exception:
+        return {}
+
+    def _on_service_state_change(
+        zeroconf: Any,
+        service_type: str,
+        name: str,
+        state_change: ServiceStateChange,
+    ) -> None:
+        if state_change in (ServiceStateChange.Added, ServiceStateChange.Updated):
+            found_names.add(name)
+
+    browser = AsyncServiceBrowser(
+        aiozc.zeroconf,
+        [ZEROCONF_SERVICE_TYPE],
+        handlers=[_on_service_state_change],
+    )
+    try:
+        await asyncio.sleep(timeout)
+    finally:
+        await browser.async_cancel()
+
+    devices: dict[str, dict[str, Any]] = {}
+    for name in sorted(found_names):
+        try:
+            info = await aiozc.async_get_service_info(ZEROCONF_SERVICE_TYPE, name, timeout=1000)
+        except Exception:
+            continue
+        if info is None:
+            continue
+        addresses = info.parsed_scoped_addresses()
+        ipv4 = [addr for addr in addresses if ":" not in addr]
+        host = ipv4[0] if ipv4 else (addresses[0] if addresses else "")
+        if not host:
+            continue
+        port = int(info.port or DEFAULT_PORT)
+        props = info.decoded_properties or {}
+        dev_id = str(props.get("id") or "").strip().upper()
+        if dev_id and dev_id in excluded:
+            continue
+        model = str(props.get("model") or "Kindle").strip()
+        key = f"{host}:{port}"
+        devices[key] = {
+            CONF_HOST: host,
+            CONF_PORT: port,
+            "name": model,
+            "device_id": dev_id,
+            "label": f"{model} ({host}:{port})",
+        }
+    return devices
+
+
 class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Kindle HA E-Ink Dashboard."""
 
@@ -46,11 +122,57 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._discovered: dict[str, Any] = {}
+        self._discovered_devices: dict[str, dict[str, Any]] = {}
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle manual setup."""
+        """Scan mDNS for Kindles on the LAN or fall through to manual IP entry."""
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            choice = str(user_input.get(CONF_DEVICE, MANUAL_DEVICE_KEY))
+            if choice == MANUAL_DEVICE_KEY or choice not in self._discovered_devices:
+                return await self.async_step_manual()
+            picked = self._discovered_devices[choice]
+            host = str(picked[CONF_HOST])
+            port = int(picked[CONF_PORT])
+            token = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
+            try:
+                status = await async_fetch_kindle_status(self.hass, host, port)
+            except HomeAssistantError:
+                errors["base"] = "cannot_connect"
+            else:
+                device_id = str(status["device_id"])
+                await self.async_set_unique_id(device_id)
+                self._abort_if_unique_id_configured(updates={CONF_HOST: host, CONF_PORT: port})
+                name = str(status.get("name") or picked.get("name") or "Kindle")
+                return self.async_create_entry(
+                    title=f"{name} ({host})",
+                    data={CONF_HOST: host, CONF_PORT: port, CONF_ACCESS_TOKEN: token},
+                )
+        else:
+            self._discovered_devices = await async_discover_kindles(
+                self.hass, exclude_ids=self._async_current_ids()
+            )
+            if not self._discovered_devices:
+                return await self.async_step_manual()
+
+        options = {key: item["label"] for key, item in self._discovered_devices.items()}
+        options[MANUAL_DEVICE_KEY] = _manual_entry_label(self.hass.config.language)
+        default_key = next(iter(self._discovered_devices))
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_DEVICE, default=default_key): vol.In(options),
+                vol.Optional(CONF_ACCESS_TOKEN, default=""): str,
+            }
+        )
+        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+
+    async def async_step_manual(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Handle manual host/IP entry (e.g. across VPN or non-mDNS networks)."""
         errors: dict[str, str] = {}
         if user_input is not None:
             host = _clean_host(user_input[CONF_HOST])
@@ -77,7 +199,7 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Optional(CONF_ACCESS_TOKEN, default=""): str,
             }
         )
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+        return self.async_show_form(step_id="manual", data_schema=schema, errors=errors)
 
     async def async_step_zeroconf(
         self, discovery_info: ZeroconfServiceInfo

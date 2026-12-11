@@ -57,6 +57,7 @@ class TestHaCustomComponent(unittest.TestCase):
         self.assertEqual(
             manifest.get("zeroconf"), [{"type": "_kindle-ha._tcp.local."}]
         )
+        self.assertEqual(manifest.get("dependencies"), ["network", "zeroconf"])
         keys = list(manifest.keys())
         self.assertEqual(keys[:2], ["domain", "name"])
         self.assertEqual(keys[2:], sorted(keys[2:]))
@@ -68,6 +69,8 @@ class TestHaCustomComponent(unittest.TestCase):
             with open(p, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
             self.assertIn("config", data)
+            self.assertIn("user", data["config"]["step"])
+            self.assertIn("manual", data["config"]["step"])
             self.assertIn("options", data)
             self.assertIn("services", data)
             self.assertIn("entity", data)
