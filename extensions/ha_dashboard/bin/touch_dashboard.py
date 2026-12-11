@@ -39,6 +39,8 @@ PID_FILE = "/tmp/ha_dashboard_touch.pid"
 OUT_PNG = "/tmp/ha_dashboard_touch.png"
 SLEEP_OUT_PNG = "/tmp/ha_dashboard_sleep.png"
 SLEEP_LOVELACE_CACHE = "/tmp/ha_dashboard_sleep_lovelace.json"
+SLEEP_STARTED_FILE = "/tmp/ha_dashboard_sleep_started.ts"
+EXIT_SWITCH_TO_INTERACTIVE = 10
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
@@ -445,13 +447,102 @@ class TouchDashboardApp:
         else:
             self.last_action = i18n.t(self.ui_lang, "clients_switched_ha_notoken", host=target_url)
 
-    def render_sleep_display(self, out_path: str = SLEEP_OUT_PNG) -> bool:
-        """Fetch and render the 2nd (Sleep Display) dashboard full-screen without controls."""
+    def _sync_sleep_settings_from_ha(self, states: Dict[str, Dict[str, Any]]) -> bool:
+        """Pull desired sleep mode/dashboard/interval from HA entity attributes on wakeup.
+
+        Returns True if HA explicitly requested switching back to Interactive Dashboard.
+        """
+        sleep_started_ts = 0.0
+        try:
+            if os.path.exists(SLEEP_STARTED_FILE):
+                with open(SLEEP_STARTED_FILE, "r", encoding="ascii", errors="ignore") as fh:
+                    sleep_started_ts = float(fh.read().strip() or "0")
+        except Exception:
+            sleep_started_ts = 0.0
+
+        my_id = (self._device_id or "").strip().upper()
+        matched: Optional[Dict[str, Any]] = None
+        for st in states.values():
+            attrs = st.get("attributes") if isinstance(st, dict) else None
+            if not isinstance(attrs, dict):
+                continue
+            dev_id = str(attrs.get("kindle_device_id") or "").strip().upper()
+            if dev_id and my_id and dev_id == my_id:
+                matched = st
+                break
+        if matched is None:
+            return False
+
+        attrs = matched.get("attributes") or {}
+        updates: Dict[str, str] = {}
+        try:
+            settings_ts = float(attrs.get("kindle_sleep_settings_ts") or 0.0)
+        except (TypeError, ValueError):
+            settings_ts = 0.0
+
+        if settings_ts > sleep_started_ts:
+            raw_dash = str(attrs.get("kindle_sleep_dashboard") or "").strip()
+            if raw_dash:
+                try:
+                    clean_dash = common.validate_dashboard_path(raw_dash)
+                    if clean_dash != self.sleep_dashboard_path:
+                        self.sleep_dashboard_path = clean_dash
+                        self.cfg["SLEEP_DASHBOARD_PATH"] = clean_dash
+                        updates["SLEEP_DASHBOARD_PATH"] = clean_dash
+                except ValueError:
+                    pass
+            raw_iv = attrs.get("kindle_sleep_interval_sec")
+            if raw_iv is not None:
+                try:
+                    iv = max(60, min(86400, int(raw_iv)))
+                    if str(iv) != str(self.cfg.get("SLEEP_INTERVAL_SEC", "")):
+                        self.cfg["SLEEP_INTERVAL_SEC"] = str(iv)
+                        updates["SLEEP_INTERVAL_SEC"] = str(iv)
+                except (TypeError, ValueError):
+                    pass
+            if updates:
+                try:
+                    common.update_config_values(updates, self.cfg_path)
+                    self.logger.info("Applied HA wakeup sleep settings: %s", updates)
+                except Exception as exc:
+                    self.logger.warning("Failed saving HA wakeup settings: %s", exc)
+
+        try:
+            mode_ts = float(attrs.get("kindle_sleep_updated_ts") or 0.0)
+        except (TypeError, ValueError):
+            mode_ts = 0.0
+        state_val = str(matched.get("state") or "").strip().lower()
+        if state_val == "off" and mode_ts > sleep_started_ts:
+            self.logger.info("HA sleep_mode turned off (ts=%.0f > %.0f) -> returning to Interactive", mode_ts, sleep_started_ts)
+            return True
+        return False
+
+    def render_sleep_display(self, out_path: str = SLEEP_OUT_PNG) -> int:
+        """Fetch and render the 2nd (Sleep Display) dashboard full-screen without controls.
+
+        Returns 0 on success, EXIT_SWITCH_TO_INTERACTIVE (10) if HA requested interactive mode,
+        or 1 on render failure.
+        """
+        base_url = self.cfg["HA_URL"]
+        token = self.cfg["HA_TOKEN"]
+        try:
+            self.states = ha_client.fetch_states(base_url, token)
+            self.ha_sync_str = time.strftime("%H:%M:%S")
+            if self._sync_sleep_settings_from_ha(self.states):
+                return EXIT_SWITCH_TO_INTERACTIVE
+        except Exception as exc:
+            self.logger.warning("HA states error during sleep wakeup: %s", exc)
+
         target_dash = self.sleep_dashboard_path or self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard")
+        try:
+            grace_sec = max(0, int(self.cfg.get("SLEEP_GRACE_SEC", "20") or 20))
+        except (TypeError, ValueError):
+            grace_sec = 20
+
         self.views = []
         self.view_idx = 0
         self.history_cache.clear()
-        self.last_action = i18n.t(self.ui_lang, "sleep_display_toast", dash=target_dash)
+        self.last_action = i18n.t(self.ui_lang, "sleep_display_toast", dash=target_dash, grace=grace_sec)
         self.load_data(
             force_config=True,
             force_history=True,
@@ -488,9 +579,9 @@ class TouchDashboardApp:
         rc = subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if rc != 0:
             self.logger.warning("FBInk sleep display exited with rc=%s", rc)
-            return False
+            return 1
         self.logger.info("Rendered sleep display dashboard '%s' to %s", target_dash, out_path)
-        return True
+        return 0
 
     def render_current(self, out_path: str = OUT_PNG, flash: bool = False) -> None:
         """Render active view (or 3x3 pattern lock / clients screen) to PNG and display via FBInk."""
@@ -592,7 +683,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.3.0",
+            "sw_version": "1.4.0",
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,
@@ -1632,8 +1723,7 @@ def main() -> None:
     if args.self_test:
         sys.exit(app.run_self_test())
     if args.render_sleep:
-        ok = app.render_sleep_display()
-        sys.exit(0 if ok else 1)
+        sys.exit(app.render_sleep_display())
     if args.render_only:
         app.load_data(force_config=True, force_history=True)
         app.render_current(flash=True)

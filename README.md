@@ -151,10 +151,11 @@ You can switch dashboards at any time using the `Dashboard` dropdown entity on t
 
 Besides the interactive touch dashboard (which stays awake for instant touch and Home Assistant control), you can configure a second dashboard for low-power display-only use with `rtcwake` deep sleep:
 
-- Pick the second dashboard in Home Assistant via the `Sleep display dashboard` (`Schlaf-Dashboard`) dropdown and set the wakeup interval with `Sleep display interval` (60 to 86400 s). You can also set `SLEEP_DASHBOARD_PATH`, `SLEEP_INTERVAL_SEC`, `SLEEP_FRONTLIGHT_LEVEL` (default `0`), and `AUTOSTART_MODE="sleep"` in `config.sh`.
-- Start it from KUAL via `HA Dashboard -> Start Sleep Display (Low Power)`, from Home Assistant via the `Start sleep display` button (useful for night automations), or with `dashboard.sh sleep_start`.
-- On each wakeup cycle, the Kindle reconnects to Wi-Fi, renders the second dashboard full-screen without bottom control buttons, turns the frontlight off (if configured), and enters Suspend-to-RAM via `rtcwake -d /dev/rtc1 -m mem`.
-- Note: while suspended, Wi-Fi and touch are off so Home Assistant cannot reach the Kindle. Press the power button to wake the Kindle and switch back via `KUAL -> HA Dashboard -> Start Interactive Dashboard`.
+- Pick the second dashboard in Home Assistant via the `Sleep display dashboard` (`Schlaf-Dashboard`) dropdown and set the wakeup interval with `Sleep display interval` (60 to 86400 s). You can also set `SLEEP_DASHBOARD_PATH`, `SLEEP_INTERVAL_SEC`, `SLEEP_GRACE_SEC` (default `20` s), `SLEEP_FRONTLIGHT_LEVEL` (default `0`), and `AUTOSTART_MODE="sleep"` in `config.sh`.
+- Toggle it from Home Assistant with the `Sleep display mode` (`Schlaf-Modus`) switch (or `Start sleep display` button / KUAL `HA Dashboard -> Start Sleep Display (Low Power)` / `dashboard.sh sleep_start`).
+- Before every `rtcwake` suspend (both on start and after each wakeup), the Kindle always waits `SLEEP_GRACE_SEC` (default 20 seconds) so you can still access KUAL or SSH without getting locked out.
+- Wakeup pull from Home Assistant: `Sleep display mode`, `Sleep display dashboard`, and `Sleep display interval` stay editable in Home Assistant even while the Kindle is asleep. On its next wakeup cycle, the Kindle reads those settings from Home Assistant, applies any updated dashboard or interval, and automatically switches back to the interactive dashboard if `Sleep display mode` was turned off.
+- You can also wake the Kindle immediately at any time by pressing the power button and switching back via `KUAL -> HA Dashboard -> Start Interactive Dashboard`.
 
 ## 3x3 Pattern Lock
 

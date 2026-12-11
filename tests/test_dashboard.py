@@ -992,6 +992,47 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             self.assertTrue(app._pending_sleep_handoff)
             self.assertFalse(app.running)
 
+            # Verify HA wakeup pull: updates dashboard & interval, and switches back to interactive only on newer off timestamp
+            started_file = os.path.join(tmp, "sleep_started.ts")
+            with open(started_file, "w", encoding="ascii") as fh:
+                fh.write("1000\n")
+            orig_started = touch_dashboard.SLEEP_STARTED_FILE
+            touch_dashboard.SLEEP_STARTED_FILE = started_file
+            try:
+                app._device_id = "TESTDEV1"
+                # Stale off timestamp (<= 1000) must NOT exit sleep mode (protects manual KUAL start)
+                states_stale = {
+                    "switch.kindle_sleep_mode": {
+                        "state": "off",
+                        "attributes": {
+                            "kindle_device_id": "TESTDEV1",
+                            "kindle_sleep_updated_ts": 900,
+                            "kindle_sleep_dashboard": "night-view",
+                            "kindle_sleep_interval_sec": 900,
+                            "kindle_sleep_settings_ts": 1050,
+                        },
+                    }
+                }
+                self.assertFalse(app._sync_sleep_settings_from_ha(states_stale))
+                self.assertEqual(app.sleep_dashboard_path, "night-view")
+                self.assertEqual(common.parse_config(cfg_path)["SLEEP_DASHBOARD_PATH"], "night-view")
+                self.assertEqual(common.parse_config(cfg_path)["SLEEP_INTERVAL_SEC"], "900")
+
+                # Newer off timestamp (> 1000) MUST trigger switch back to Interactive Dashboard
+                states_wake = {
+                    "switch.kindle_sleep_mode": {
+                        "state": "off",
+                        "attributes": {
+                            "kindle_device_id": "TESTDEV1",
+                            "kindle_sleep_updated_ts": 1100,
+                            "kindle_sleep_settings_ts": 1050,
+                        },
+                    }
+                }
+                self.assertTrue(app._sync_sleep_settings_from_ha(states_wake))
+            finally:
+                touch_dashboard.SLEEP_STARTED_FILE = orig_started
+
             for hnd in list(app.logger.handlers):
                 hnd.close()
                 app.logger.removeHandler(hnd)

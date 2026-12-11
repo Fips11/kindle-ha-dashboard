@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.components.select import SelectEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import KindleConfigEntry, KindleCoordinator, get_ha_dashboards
@@ -99,24 +100,36 @@ class KindleSleepDashboardSelect(KindleEntity, SelectEntity):
         super().__init__(coordinator, "sleep_dashboard_select")
 
     @property
+    def available(self) -> bool:
+        """Allow updating sleep dashboard while Kindle is asleep (pulled on wakeup)."""
+        return True
+
+    @property
     def options(self) -> list[str]:
         opts = [path for path, _label in get_ha_dashboards(self.hass)]
-        cur = str((self.coordinator.data or {}).get("sleep_dashboard_path") or "").strip()
+        cur = self.current_option or ""
         if cur and cur not in opts:
             opts.append(cur)
         return opts or ["lovelace"]
 
     @property
     def current_option(self) -> str | None:
+        if self.coordinator.desired_sleep_dashboard:
+            return self.coordinator.desired_sleep_dashboard
         cur = str((self.coordinator.data or {}).get("sleep_dashboard_path") or "").strip()
         if cur:
             return cur
         return self.options[0] if self.options else None
 
     async def async_select_option(self, option: str) -> None:
-        await self.coordinator.async_send_control(
-            {"action": "set_config", "sleep_dashboard_path": option}
-        )
+        self.coordinator.set_desired_sleep_settings(dashboard=option)
+        try:
+            await self.coordinator.async_send_control(
+                {"action": "set_config", "sleep_dashboard_path": option}
+            )
+        except HomeAssistantError:
+            # Kindle may be asleep; new dashboard will be pulled on wakeup.
+            pass
 
 
 class KindleLockModeSelect(KindleEntity, SelectEntity):

@@ -136,6 +136,7 @@
       "lock_timeout": { "name": "Sperr-Timeout" }
     },
     "switch": {
+      "sleep_mode": { "name": "Schlaf-Modus" },
       "autostart": { "name": "Autostart" }
     },
     "button": {

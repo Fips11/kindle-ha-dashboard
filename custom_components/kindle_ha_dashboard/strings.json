@@ -136,6 +136,7 @@
       "lock_timeout": { "name": "Lock timeout" }
     },
     "switch": {
+      "sleep_mode": { "name": "Sleep display mode" },
       "autostart": { "name": "Autostart" }
     },
     "button": {

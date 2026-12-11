@@ -44,6 +44,7 @@ DEFAULT_CONFIG: Dict[str, str] = {
     "REFRESH_INTERVAL_SEC": "300",
     "SLEEP_MODE": "rtcwake",
     "SLEEP_INTERVAL_SEC": "300",
+    "SLEEP_GRACE_SEC": "20",
     "SLEEP_FRONTLIGHT_LEVEL": "0",
     "SLEEP_RTC_DEVICE": "/dev/rtc1",
     "AUTOSTART_MODE": "interactive",
@@ -362,6 +363,7 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
     int_keys = {
         "REFRESH_INTERVAL_SEC",
         "SLEEP_INTERVAL_SEC",
+        "SLEEP_GRACE_SEC",
         "API_PORT",
         "MDNS_ENABLED",
         "LOCK_TIMEOUT_SEC",

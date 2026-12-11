@@ -20,6 +20,7 @@ AUTH_HEADER=""
 REFRESH_INTERVAL_SEC=300
 SLEEP_MODE="rtcwake"
 SLEEP_INTERVAL_SEC=300
+SLEEP_GRACE_SEC=20
 SLEEP_FRONTLIGHT_LEVEL="0"
 SLEEP_RTC_DEVICE="/dev/rtc1"
 AUTOSTART_MODE="interactive"
@@ -35,6 +36,7 @@ LOG_MAX_BYTES=262144
 PID_FILE="/tmp/ha_dashboard.pid"
 TOUCH_PID_FILE="/tmp/ha_dashboard_touch.pid"
 SLEEP_PID_FILE="/tmp/ha_dashboard_sleep.pid"
+SLEEP_STARTED_FILE="/tmp/ha_dashboard_sleep_started.ts"
 AUTOSTART_FLAG="${EXT_DIR}/autostart"
 IMG_FILE="/tmp/ha_dashboard.png"
 DEMO_FILE="/tmp/ha_dashboard_demo.png"
@@ -302,12 +304,20 @@ detect_rtc_device() {
 
 cleanup_sleep_loop() {
     lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
-    rm -f "$SLEEP_PID_FILE"
+    rm -f "$SLEEP_PID_FILE" "$SLEEP_STARTED_FILE"
     log_msg "INFO" "Sleep Display stopped (preventScreenSaver=0)"
 }
 
 do_sleep_once() {
     "$PYTHON" "${EXT_DIR}/bin/touch_dashboard.py" --render-sleep
+}
+
+interruptible_sleep() {
+    _secs="$1"
+    [ "$_secs" -gt 0 ] 2>/dev/null || return 0
+    sleep "$_secs" &
+    _spid=$!
+    wait "$_spid" 2>/dev/null || true
 }
 
 do_sleep_loop() {
@@ -317,21 +327,47 @@ do_sleep_loop() {
     if [ -n "${SLEEP_FRONTLIGHT_LEVEL:-}" ]; then
         lipc-set-prop -i com.lab126.powerd flIntensity "$SLEEP_FRONTLIGHT_LEVEL" >/dev/null 2>&1 || true
     fi
-    _interval="${SLEEP_INTERVAL_SEC:-${REFRESH_INTERVAL_SEC:-300}}"
+    date +%s > "$SLEEP_STARTED_FILE" 2>/dev/null || true
     _rtc_dev="$(detect_rtc_device)"
-    log_msg "INFO" "Sleep Display loop started (PID=$$, dashboard=${SLEEP_DASHBOARD_PATH:-$HA_DASHBOARD_PATH}, interval=${_interval}s, mode=${SLEEP_MODE}, rtc=${_rtc_dev:-none})"
+    log_msg "INFO" "Sleep Display loop started (PID=$$, dashboard=${SLEEP_DASHBOARD_PATH:-$HA_DASHBOARD_PATH}, interval=${SLEEP_INTERVAL_SEC:-300}s, grace=${SLEEP_GRACE_SEC:-20}s, mode=${SLEEP_MODE}, rtc=${_rtc_dev:-none})"
 
     while true; do
         wait_for_wifi || log_msg "WARN" "Wi-Fi not ready before Sleep Display render"
-        do_sleep_once || log_msg "WARN" "Sleep Display render failed"
+        do_sleep_once
+        rc=$?
+        if [ "$rc" -eq 10 ]; then
+            log_msg "INFO" "HA requested switch back to Interactive Dashboard"
+            trap - TERM INT EXIT
+            rm -f "$SLEEP_PID_FILE" "$SLEEP_STARTED_FILE"
+            do_touch
+            exit 0
+        elif [ "$rc" -ne 0 ]; then
+            log_msg "WARN" "Sleep Display render failed (rc=$rc)"
+        fi
+
+        # Reload config in case HA wakeup pull updated SLEEP_INTERVAL_SEC / SLEEP_GRACE_SEC
+        if [ -f "$CFG_FILE" ]; then
+            # shellcheck source=/dev/null
+            . "$CFG_FILE"
+        fi
+        _interval="${SLEEP_INTERVAL_SEC:-${REFRESH_INTERVAL_SEC:-300}}"
+        _grace="${SLEEP_GRACE_SEC:-20}"
+
+        # Always keep the Kindle awake for SLEEP_GRACE_SEC (default 20s) before suspending
+        # so the user can never be locked out from KUAL or SSH.
+        if [ "$_grace" -gt 0 ] 2>/dev/null; then
+            log_msg "INFO" "Sleep Display grace window: ${_grace}s before suspend"
+            interruptible_sleep "$_grace"
+        fi
+
         if [ -n "${SLEEP_FRONTLIGHT_LEVEL:-}" ]; then
             lipc-set-prop -i com.lab126.powerd flIntensity "$SLEEP_FRONTLIGHT_LEVEL" >/dev/null 2>&1 || true
         fi
         if [ "${SLEEP_MODE:-rtcwake}" = "rtcwake" ] && [ -x /usr/sbin/rtcwake ] && [ -n "$_rtc_dev" ]; then
             sync
-            /usr/sbin/rtcwake -d "$_rtc_dev" -m mem -s "$_interval" >/dev/null 2>&1 || sleep "$_interval"
+            /usr/sbin/rtcwake -d "$_rtc_dev" -m mem -s "$_interval" >/dev/null 2>&1 || interruptible_sleep "$_interval"
         else
-            sleep "$_interval"
+            interruptible_sleep "$_interval"
         fi
     done
 }

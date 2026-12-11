@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
-
 from urllib.parse import urlparse
 
 import aiohttp
@@ -140,6 +140,12 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.host: str = entry.data[CONF_HOST]
         self.port: int = int(entry.data.get(CONF_PORT, DEFAULT_PORT))
         self.token: str = str(entry.data.get(CONF_ACCESS_TOKEN, "") or "").strip()
+        self.device_id: str = str(entry.unique_id or "").strip().upper()
+        self.desired_sleep_mode: bool = False
+        self.desired_sleep_updated_ts: int = 0
+        self.desired_sleep_dashboard: str = ""
+        self.desired_sleep_interval_sec: int | None = None
+        self.desired_sleep_settings_ts: int = 0
         super().__init__(
             hass,
             _LOGGER,
@@ -148,11 +154,41 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=DEFAULT_SCAN_INTERVAL,
         )
 
+    def set_desired_sleep_mode(self, enabled: bool) -> None:
+        """Record desired sleep mode in HA for immediate push or wakeup pull."""
+        self.desired_sleep_mode = bool(enabled)
+        self.desired_sleep_updated_ts = int(time.time())
+        self.async_update_listeners()
+
+    def set_desired_sleep_settings(
+        self,
+        dashboard: str | None = None,
+        interval_sec: int | None = None,
+    ) -> None:
+        """Record desired sleep dashboard/interval in HA so Kindle pulls them on wakeup."""
+        if dashboard is not None:
+            self.desired_sleep_dashboard = str(dashboard).strip()
+        if interval_sec is not None:
+            self.desired_sleep_interval_sec = max(60, min(86400, int(interval_sec)))
+        self.desired_sleep_settings_ts = int(time.time())
+        self.async_update_listeners()
+
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            return await async_fetch_kindle_status(self.hass, self.host, self.port)
+            data = await async_fetch_kindle_status(self.hass, self.host, self.port)
         except HomeAssistantError as err:
             raise UpdateFailed(str(err)) from err
+        if data.get("device_id"):
+            self.device_id = str(data["device_id"]).strip().upper()
+        if self.desired_sleep_settings_ts == 0:
+            if data.get("sleep_dashboard_path"):
+                self.desired_sleep_dashboard = str(data["sleep_dashboard_path"]).strip()
+            if data.get("sleep_interval_sec") is not None:
+                try:
+                    self.desired_sleep_interval_sec = int(data["sleep_interval_sec"])
+                except (TypeError, ValueError):
+                    pass
+        return data
 
     async def async_send_control(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Send a control command to Kindle /api/control and update coordinator state."""

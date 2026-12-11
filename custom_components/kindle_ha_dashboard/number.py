@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.const import EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import KindleConfigEntry, KindleCoordinator
@@ -72,7 +73,14 @@ class KindleSleepIntervalNumber(KindleEntity, NumberEntity):
         super().__init__(coordinator, "sleep_interval")
 
     @property
+    def available(self) -> bool:
+        """Allow updating sleep interval while Kindle is asleep (pulled on wakeup)."""
+        return True
+
+    @property
     def native_value(self) -> float | None:
+        if self.coordinator.desired_sleep_interval_sec is not None:
+            return float(self.coordinator.desired_sleep_interval_sec)
         val = (self.coordinator.data or {}).get("sleep_interval_sec")
         try:
             return float(val) if val is not None else None
@@ -80,9 +88,15 @@ class KindleSleepIntervalNumber(KindleEntity, NumberEntity):
             return None
 
     async def async_set_native_value(self, value: float) -> None:
-        await self.coordinator.async_send_control(
-            {"action": "set_config", "sleep_interval_sec": int(value)}
-        )
+        iv = int(value)
+        self.coordinator.set_desired_sleep_settings(interval_sec=iv)
+        try:
+            await self.coordinator.async_send_control(
+                {"action": "set_config", "sleep_interval_sec": iv}
+            )
+        except HomeAssistantError:
+            # Kindle may be asleep; new interval will be pulled on wakeup.
+            pass
 
 
 class KindleLockTimeoutNumber(KindleEntity, NumberEntity):

@@ -1,13 +1,15 @@
-"""Switch entity for Kindle Upstart autostart flag."""
+"""Switch entities for Kindle autostart and low-power Sleep Display mode."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.const import EntityCategory
+from homeassistant.const import EntityCategory, STATE_ON
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 
 from .coordinator import KindleConfigEntry, KindleCoordinator
 from .entity import KindleEntity
@@ -18,8 +20,80 @@ async def async_setup_entry(
     entry: KindleConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up Kindle autostart switch entity."""
-    async_add_entities([KindleAutostartSwitch(entry.runtime_data)])
+    """Set up Kindle switch entities."""
+    coordinator = entry.runtime_data
+    async_add_entities(
+        [
+            KindleSleepModeSwitch(coordinator),
+            KindleAutostartSwitch(coordinator),
+        ]
+    )
+
+
+class KindleSleepModeSwitch(KindleEntity, SwitchEntity, RestoreEntity):
+    """Controls desired Sleep Display mode (pulled by Kindle on wakeup even while asleep)."""
+
+    _attr_translation_key = "sleep_mode"
+    _attr_icon = "mdi:sleep"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "sleep_mode")
+
+    async def async_added_to_hass(self) -> None:
+        """Restore desired sleep state and wakeup settings across HA restarts."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is None:
+            return
+        self.coordinator.desired_sleep_mode = last.state == STATE_ON
+        attrs = last.attributes or {}
+        try:
+            if attrs.get("kindle_sleep_updated_ts"):
+                self.coordinator.desired_sleep_updated_ts = int(attrs["kindle_sleep_updated_ts"])
+        except (TypeError, ValueError):
+            pass
+        if attrs.get("kindle_sleep_dashboard"):
+            self.coordinator.desired_sleep_dashboard = str(attrs["kindle_sleep_dashboard"]).strip()
+        try:
+            if attrs.get("kindle_sleep_interval_sec") is not None:
+                self.coordinator.desired_sleep_interval_sec = int(attrs["kindle_sleep_interval_sec"])
+        except (TypeError, ValueError):
+            pass
+        try:
+            if attrs.get("kindle_sleep_settings_ts"):
+                self.coordinator.desired_sleep_settings_ts = int(attrs["kindle_sleep_settings_ts"])
+        except (TypeError, ValueError):
+            pass
+
+    @property
+    def available(self) -> bool:
+        """Stay available while Kindle is in deep sleep so user/automations can toggle wakeup."""
+        return True
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.desired_sleep_mode)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "kindle_device_id": self.coordinator.device_id,
+            "kindle_sleep_updated_ts": self.coordinator.desired_sleep_updated_ts,
+            "kindle_sleep_dashboard": self.coordinator.desired_sleep_dashboard,
+            "kindle_sleep_interval_sec": self.coordinator.desired_sleep_interval_sec,
+            "kindle_sleep_settings_ts": self.coordinator.desired_sleep_settings_ts,
+        }
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        self.coordinator.set_desired_sleep_mode(True)
+        try:
+            await self.coordinator.async_send_control({"action": "start_sleep_display"})
+        except HomeAssistantError:
+            # Kindle may already be sleeping; desired state is saved in HA.
+            pass
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        self.coordinator.set_desired_sleep_mode(False)
 
 
 class KindleAutostartSwitch(KindleEntity, SwitchEntity):

@@ -24,6 +24,7 @@ REFRESH_INTERVAL_SEC=300
 # Sleep Display mode settings: rtcwake (deep sleep) | active (stay awake)
 SLEEP_MODE="rtcwake"
 SLEEP_INTERVAL_SEC=300
+SLEEP_GRACE_SEC=20
 SLEEP_FRONTLIGHT_LEVEL="0"
 SLEEP_RTC_DEVICE="/dev/rtc1"
 # Autostart mode on boot: interactive | sleep
