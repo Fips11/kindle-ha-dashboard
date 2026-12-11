@@ -22,6 +22,8 @@ DEFAULT_HA_URL = "http://homeassistant.local:8123"
 FONT_BOLD = "/mnt/us/koreader/fonts/noto/NotoSans-Bold.ttf"
 FONT_REG = "/mnt/us/koreader/fonts/noto/NotoSans-Regular.ttf"
 DASHBOARD_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+LOCK_MODES = ("off", "control", "full")
+LOCK_HASH_RE = re.compile(r"^(|sha256\$[0-9a-f]{16}\$[0-9a-f]{64})$")
 
 DEFAULT_CONFIG: Dict[str, str] = {
     "HA_URL": DEFAULT_HA_URL,
@@ -34,6 +36,9 @@ DEFAULT_CONFIG: Dict[str, str] = {
     "API_PORT": "8099",
     "API_TOKEN": "",
     "MDNS_ENABLED": "1",
+    "LOCK_MODE": "off",
+    "LOCK_TIMEOUT_SEC": "60",
+    "LOCK_PATTERN_HASH": "",
     "FBINK_BIN": "",
     "TOUCH_DEVICE": "",
     "SCREEN_WIDTH": "",
@@ -162,6 +167,14 @@ def validate_dashboard_path(path: str) -> str:
     return clean
 
 
+def validate_lock_mode(mode: str) -> str:
+    """Validate pattern lock mode (off | control | full)."""
+    clean = str(mode or "").strip().lower()
+    if clean not in LOCK_MODES:
+        raise ValueError(f"Ungültiger Sperrmodus '{mode}' (erlaubt: off, control, full)")
+    return clean
+
+
 def _format_shell_assignment(key: str, val: str, int_keys: set[str]) -> str:
     """Format a safe POSIX /bin/sh assignment using single quotes for non-integers."""
     val_str = str(val)
@@ -169,6 +182,11 @@ def _format_shell_assignment(key: str, val: str, int_keys: set[str]) -> str:
         raise ValueError(f"Ungültige Steuerzeichen in Konfigurationswert für {key}")
     if key == "HA_DASHBOARD_PATH":
         val_str = validate_dashboard_path(val_str)
+    elif key == "LOCK_MODE":
+        val_str = validate_lock_mode(val_str)
+    elif key == "LOCK_PATTERN_HASH":
+        if not LOCK_HASH_RE.fullmatch(val_str):
+            raise ValueError("Ungültiges Format für LOCK_PATTERN_HASH")
     if key in int_keys and val_str.isdigit():
         return f"{key}={val_str}"
     escaped = val_str.replace("'", "'\"'\"'")
@@ -181,6 +199,7 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
         "REFRESH_INTERVAL_SEC",
         "API_PORT",
         "MDNS_ENABLED",
+        "LOCK_TIMEOUT_SEC",
         "LOG_MAX_BYTES",
         "FALLBACK_TO_DEMO",
         "FRONTLIGHT_MAX",

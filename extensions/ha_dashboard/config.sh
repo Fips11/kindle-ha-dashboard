@@ -23,6 +23,11 @@ API_PORT=8099
 API_TOKEN=""
 MDNS_ENABLED=1
 
+# 3x3-Mustersperre: off | control (Schaltaktionen) | full (kompletter Sperrbildschirm)
+LOCK_MODE="off"
+LOCK_TIMEOUT_SEC=60
+LOCK_PATTERN_HASH=""
+
 # Geräte-Overrides (leer = Auto-Erkennung)
 FBINK_BIN=""
 TOUCH_DEVICE=""

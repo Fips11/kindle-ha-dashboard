@@ -34,6 +34,12 @@ BUTTON_DESCRIPTIONS: tuple[KindleButtonDescription, ...] = (
         icon="mdi:monitor-shimmer",
         entity_category=EntityCategory.CONFIG,
     ),
+    KindleButtonDescription(
+        key="lock_now",
+        translation_key="lock_now",
+        action="lock_now",
+        icon="mdi:lock",
+    ),
 )
 
 

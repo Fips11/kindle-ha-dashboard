@@ -107,6 +107,26 @@
 					"refresh": true,
 					"status": false,
 					"internal": "status Upstart-Dienst entfernen"
+				},
+				{
+					"name": "Muster festlegen (3x3)",
+					"action": "./bin/dashboard.sh",
+					"params": "set_pattern",
+					"priority": 9,
+					"exitmenu": true,
+					"refresh": false,
+					"status": false,
+					"internal": "status Neues 3x3 Entsperr-Muster zeichnen"
+				},
+				{
+					"name": "Muster entfernen",
+					"action": "./bin/dashboard.sh",
+					"params": "clear_pattern",
+					"priority": 10,
+					"exitmenu": false,
+					"refresh": false,
+					"status": false,
+					"internal": "status Mustersperre entfernen"
 				}
 			]
 		}

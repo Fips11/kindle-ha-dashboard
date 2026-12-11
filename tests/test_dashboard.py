@@ -26,6 +26,7 @@ import common  # noqa: E402
 import device_server  # noqa: E402
 import eink_renderer  # noqa: E402
 import ha_client  # noqa: E402
+import pattern_lock  # noqa: E402
 import touch_dashboard  # noqa: E402
 
 
@@ -399,6 +400,115 @@ class TestTouchDashboard(unittest.TestCase):
             for h in list(app.logger.handlers):
                 h.close()
                 app.logger.removeHandler(h)
+
+
+class TestPatternLock(unittest.TestCase):
+    """Tests for Android-style 3x3 pattern lock math, hashing, rendering, and app lock flow."""
+
+    def test_midpoints_parse_hash_and_verify(self) -> None:
+        seq = pattern_lock.append_node([1], 3)
+        self.assertEqual(seq, [1, 2, 3])
+        seq2 = pattern_lock.append_node([1], 9)
+        self.assertEqual(seq2, [1, 5, 9])
+        # Already visited midpoint must not be duplicated
+        seq3 = pattern_lock.append_node([2, 1], 3)
+        self.assertEqual(seq3, [2, 1, 3])
+
+        parsed = pattern_lock.parse_pattern_str("1-3-9")
+        self.assertEqual(parsed, [1, 2, 3, 6, 9])
+        with self.assertRaises(ValueError):
+            pattern_lock.parse_pattern_str("1-2-3")
+
+        h = pattern_lock.hash_pattern([1, 2, 3, 6, 9])
+        self.assertRegex(h, r"^sha256\$[0-9a-f]{16}\$[0-9a-f]{64}$")
+        self.assertTrue(pattern_lock.verify_pattern([1, 2, 3, 6, 9], h))
+        self.assertFalse(pattern_lock.verify_pattern([1, 2, 3, 6, 8], h))
+        self.assertFalse(pattern_lock.verify_pattern([1, 2, 3], h))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.sh")
+            common.update_config_values(
+                {"LOCK_PATTERN_HASH": h, "LOCK_MODE": "control", "LOCK_TIMEOUT_SEC": "90"},
+                cfg_path=cfg_path,
+            )
+            parsed_cfg = common.parse_config(cfg_path)
+            self.assertEqual(parsed_cfg["LOCK_PATTERN_HASH"], h)
+            self.assertEqual(parsed_cfg["LOCK_MODE"], "control")
+            self.assertEqual(parsed_cfg["LOCK_TIMEOUT_SEC"], "90")
+
+    def test_lock_screen_renders_cleanly_across_resolutions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for w, h in ((600, 800), (758, 1024)):
+                out = os.path.join(tmp, f"lock_{w}x{h}.png")
+                hits = pattern_lock.render_lock_screen(
+                    out_path=out,
+                    width=w,
+                    height=h,
+                    title="Muster-Sperre",
+                    subtitle="Muster zeichnen",
+                    drawn_nodes=[1, 2, 3, 6, 9],
+                    show_lines=True,
+                    error_msg="Falsches Muster",
+                    telemetry={"batt": "88%", "fl": 10},
+                    allow_cancel=True,
+                )
+                with Image.open(out) as im:
+                    self.assertEqual(im.size, (w, h))
+                    self.assertEqual(im.mode, "L")
+                self.assertEqual(len(hits), 1)
+                self.assertEqual(hits[0][0], "cancel")
+
+    def test_control_mode_intercepts_toggle_unlocks_and_lockout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.sh")
+            log_path = os.path.join(tmp, "test.log")
+            h = pattern_lock.hash_pattern([1, 2, 3, 6, 9])
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    f'LOG_FILE="{log_path}"\n'
+                    f"LOCK_MODE='control'\n"
+                    f"LOCK_TIMEOUT_SEC=60\n"
+                    f"LOCK_PATTERN_HASH='{h}'\n"
+                )
+
+            app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+            app.views = [{"title": "Übersicht", "cards": []}, {"title": "Räume", "cards": []}]
+            app.hit_boxes = [
+                ("entity_toggle", (20, 200, 340, 280), "climate.wohnzimmer"),
+            ]
+            app.states = {
+                "climate.wohnzimmer": {"state": "heat", "attributes": {"current_temperature": 21.0, "temperature": 21.5}}
+            }
+
+            # Swipe navigation still works while locked in 'control' mode
+            redraw, _ = app.handle_gesture(600, 500, 400, 500)
+            self.assertTrue(redraw)
+            self.assertEqual(app.view_idx, 1)
+            self.assertFalse(app.lock_screen_active)
+
+            # Protected control action triggers pattern lock screen
+            redraw, _ = app.handle_gesture(100, 240, 102, 242)
+            self.assertTrue(redraw)
+            self.assertTrue(app.lock_screen_active)
+            self.assertIsNotNone(app.pending_gesture)
+
+            # 5 wrong attempts trigger 30s lockout
+            for i in range(5):
+                app._handle_lock_release(0, 0, [1, 4, 7, 8])
+            self.assertGreater(app.lockout_until, time.time())
+            self.assertIn("30s Sperre", app.lock_feedback_msg)
+
+            # Clear lockout, unlock with valid pattern -> executes pending climate toast
+            app.lockout_until = 0.0
+            redraw, flash = app._handle_lock_release(0, 0, [1, 2, 3, 6, 9])
+            self.assertTrue(redraw and flash)
+            self.assertFalse(app.lock_screen_active)
+            self.assertTrue(app.is_unlocked())
+            self.assertIn("Heizung:", app.last_action)
+
+            for hnd in list(app.logger.handlers):
+                hnd.close()
+                app.logger.removeHandler(hnd)
 
 
 if __name__ == "__main__":

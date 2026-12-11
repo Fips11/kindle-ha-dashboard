@@ -48,16 +48,26 @@
     },
     "binary_sensor": {
       "charging": { "name": "Lädt" },
-      "dashboard_active": { "name": "Dashboard aktiv" }
+      "dashboard_active": { "name": "Dashboard aktiv" },
+      "unlocked": { "name": "Mustersperre" }
     },
     "light": {
       "frontlight": { "name": "Frontlight" }
     },
     "select": {
-      "active_view_select": { "name": "Ansicht" }
+      "active_view_select": { "name": "Ansicht" },
+      "lock_mode": {
+        "name": "Sperrmodus",
+        "state": {
+          "off": "Aus",
+          "control": "Nur Schalten",
+          "full": "Komplett"
+        }
+      }
     },
     "number": {
-      "refresh_interval": { "name": "Aktualisierungsintervall" }
+      "refresh_interval": { "name": "Aktualisierungsintervall" },
+      "lock_timeout": { "name": "Sperr-Timeout" }
     },
     "text": {
       "dashboard_path": { "name": "Dashboard-Pfad" }
@@ -67,7 +77,8 @@
     },
     "button": {
       "refresh": { "name": "Jetzt aktualisieren" },
-      "full_refresh": { "name": "Full E-Ink Refresh" }
+      "full_refresh": { "name": "Full E-Ink Refresh" },
+      "lock_now": { "name": "Jetzt sperren" }
     }
   }
 }

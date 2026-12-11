@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import queue
 import select
@@ -12,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     import libevdev  # type: ignore[import-not-found]
@@ -29,6 +30,7 @@ import common  # noqa: E402
 import device_server  # noqa: E402
 import eink_renderer  # noqa: E402
 import ha_client  # noqa: E402
+import pattern_lock  # noqa: E402
 
 WIDTH = eink_renderer.WIDTH
 HEIGHT = eink_renderer.HEIGHT
@@ -118,6 +120,18 @@ class TouchDashboardApp:
         self.running = True
         self.paused_ui = False
         self.grabbed_dev: Any = None
+        self.lock_mode = self._normalize_lock_mode(self.cfg.get("LOCK_MODE", "off"))
+        try:
+            self.lock_timeout_sec = max(15, min(600, int(self.cfg.get("LOCK_TIMEOUT_SEC", "60") or 60)))
+        except Exception:
+            self.lock_timeout_sec = 60
+        self.lock_hash = str(self.cfg.get("LOCK_PATTERN_HASH", "") or "").strip()
+        self.unlocked_until = 0.0
+        self.lock_screen_active = self.is_lock_enabled() and self.lock_mode == "full"
+        self.pending_gesture: Optional[Tuple[int, int, int, int]] = None
+        self.failed_attempts = 0
+        self.lockout_until = 0.0
+        self.lock_feedback_msg = ""
         self._cmd_queue: "queue.Queue[Tuple[Dict[str, Any], threading.Event, Dict[str, Any]]]" = queue.Queue()
         self._wake_r: Optional[int] = None
         self._wake_w: Optional[int] = None
@@ -221,26 +235,58 @@ class TouchDashboardApp:
                     merged.update(cached[1])
         return merged
 
+    def _normalize_lock_mode(self, mode: str) -> str:
+        try:
+            return common.validate_lock_mode(mode)
+        except ValueError:
+            return "off"
+
+    def is_lock_enabled(self) -> bool:
+        """Return True when a pattern hash is configured and lock_mode is not 'off'."""
+        return bool(self.lock_hash) and self.lock_mode in ("control", "full")
+
+    def is_unlocked(self, now: Optional[float] = None) -> bool:
+        """Return True when lock is disabled or temporary unlock window is still valid."""
+        if not self.is_lock_enabled():
+            return True
+        cur = time.time() if now is None else now
+        return cur < self.unlocked_until
+
     def render_current(self, out_path: str = OUT_PNG, flash: bool = False) -> None:
-        """Render active view to PNG and display on /dev/fb0 via FBInk."""
-        hist_map = self.load_view_history(force=False)
+        """Render active view (or 3x3 pattern lock screen) to PNG and display via FBInk."""
         batt_info = common.read_battery_info()
         telemetry = {
             "batt": f"{batt_info['pct']}%" if batt_info["pct"] is not None else "?",
             "fl": get_frontlight(),
             "fl_max": self.frontlight_max,
         }
-        self.hit_boxes = self.renderer.render_view(
-            out_path=out_path,
-            views=self.views,
-            view_idx=self.view_idx,
-            states=self.states,
-            history_map=hist_map,
-            chart_hours_overrides=self.chart_hours,
-            telemetry=telemetry,
-            last_action=self.last_action,
-            ha_sync_str=self.ha_sync_str,
-        )
+        if self.lock_screen_active:
+            subtitle = "Muster für Steuerung zeichnen" if self.pending_gesture else "Muster zum Entsperren zeichnen"
+            self.hit_boxes = pattern_lock.render_lock_screen(
+                out_path=out_path,
+                width=self.width,
+                height=self.height,
+                title="Muster-Sperre",
+                subtitle=subtitle,
+                drawn_nodes=(),
+                show_lines=False,
+                error_msg=self.lock_feedback_msg,
+                telemetry=telemetry,
+                allow_cancel=(self.lock_mode == "control"),
+            )
+        else:
+            hist_map = self.load_view_history(force=False)
+            self.hit_boxes = self.renderer.render_view(
+                out_path=out_path,
+                views=self.views,
+                view_idx=self.view_idx,
+                states=self.states,
+                history_map=hist_map,
+                chart_hours_overrides=self.chart_hours,
+                telemetry=telemetry,
+                last_action=self.last_action,
+                ha_sync_str=self.ha_sync_str,
+            )
 
         if not flash:
             self.partial_count += 1
@@ -316,6 +362,10 @@ class TouchDashboardApp:
             "ha_dashboard_path": self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard"),
             "ha_sync_str": self.ha_sync_str,
             "last_action": self.last_action,
+            "lock_configured": bool(self.lock_hash),
+            "lock_mode": self.lock_mode,
+            "lock_timeout_sec": self.lock_timeout_sec,
+            "unlocked": self.is_unlocked(),
         }
         with self._status_lock:
             self._status_snapshot = snap
@@ -409,6 +459,21 @@ class TouchDashboardApp:
                             reload_dash = True
                         self.cfg["HA_DASHBOARD_PATH"] = dpath
                         updates["HA_DASHBOARD_PATH"] = dpath
+                    if "lock_mode" in cmd and cmd["lock_mode"] is not None:
+                        lm = common.validate_lock_mode(str(cmd["lock_mode"]))
+                        self.lock_mode = lm
+                        self.cfg["LOCK_MODE"] = lm
+                        updates["LOCK_MODE"] = lm
+                        if lm == "off" or not self.lock_hash:
+                            self.lock_screen_active = False
+                            self.pending_gesture = None
+                        elif lm == "full" and not self.is_unlocked():
+                            self.lock_screen_active = True
+                    if "lock_timeout_sec" in cmd and cmd["lock_timeout_sec"] is not None:
+                        lt = max(15, min(600, int(cmd["lock_timeout_sec"])))
+                        self.lock_timeout_sec = lt
+                        self.cfg["LOCK_TIMEOUT_SEC"] = str(lt)
+                        updates["LOCK_TIMEOUT_SEC"] = str(lt)
                     if updates:
                         common.update_config_values(updates, self.cfg_path)
                     if reload_dash:
@@ -418,6 +483,18 @@ class TouchDashboardApp:
                     self.last_action = "HA: Konfiguration gespeichert"
                     redraw = True
                     flash = reload_dash
+                elif action == "lock_now":
+                    self.unlocked_until = 0.0
+                    self.pending_gesture = None
+                    if self.is_lock_enabled():
+                        self.lock_screen_active = True
+                        self.lock_feedback_msg = ""
+                        self.last_action = "HA: Gerät gesperrt"
+                    else:
+                        self.lock_screen_active = False
+                        self.last_action = "Keine Mustersperre eingerichtet"
+                    redraw = True
+                    flash = True
                 else:
                     raise ValueError(f"Unbekannte Aktion: {action}")
 
@@ -470,6 +547,14 @@ class TouchDashboardApp:
             return (False, False)
 
         action, _, payload = hit
+
+        protected_actions = {"entity_toggle", "fl_minus", "fl_plus", "exit"}
+        if action in protected_actions and self.is_lock_enabled() and not self.is_unlocked():
+            self.pending_gesture = (down_x, down_y, cur_x, cur_y)
+            self.lock_screen_active = True
+            self.lock_feedback_msg = ""
+            self.last_action = "Muster eingeben"
+            return (True, False)
 
         if action == "tab":
             self.view_idx = int(payload)
@@ -546,6 +631,219 @@ class TouchDashboardApp:
             return (True, False)
 
         return (False, False)
+
+    def _handle_lock_release(
+        self, cur_x: int, cur_y: int, drag_nodes: Sequence[int]
+    ) -> Tuple[bool, bool]:
+        """Evaluate drawn 3x3 pattern or cancel tap while lock_screen_active."""
+        layout = pattern_lock.grid_layout(self.width, self.height)
+        if self.lock_mode == "control" and len(drag_nodes) <= 1:
+            bx0, by0, bx1, by1 = layout["cancel_rect"]
+            if bx0 <= cur_x <= bx1 and by0 <= cur_y <= by1:
+                self.lock_screen_active = False
+                self.pending_gesture = None
+                self.lock_feedback_msg = ""
+                self.last_action = "Abgebrochen"
+                return (True, False)
+
+        now = time.time()
+        if now < self.lockout_until:
+            rem = max(1, int(math.ceil(self.lockout_until - now)))
+            self.lock_feedback_msg = f"Gesperrt ({rem}s warten)"
+            return (True, False)
+
+        if len(drag_nodes) < pattern_lock.MIN_PATTERN_NODES:
+            self.lock_feedback_msg = f"Mindestens {pattern_lock.MIN_PATTERN_NODES} Punkte verbinden"
+            return (True, False)
+
+        if pattern_lock.verify_pattern(drag_nodes, self.lock_hash):
+            self.failed_attempts = 0
+            self.lockout_until = 0.0
+            self.unlocked_until = now + float(self.lock_timeout_sec)
+            self.lock_screen_active = False
+            self.lock_feedback_msg = ""
+            pending = self.pending_gesture
+            self.pending_gesture = None
+            if pending is not None:
+                redraw, _flash = self.handle_gesture(*pending)
+                return (redraw or True, True)
+            self.last_action = f"Entsperrt ({self.lock_timeout_sec}s)"
+            return (True, True)
+
+        self.failed_attempts += 1
+        if self.failed_attempts >= 5:
+            self.lockout_until = now + 30.0
+            self.lock_feedback_msg = "5 Fehlversuche: 30s Sperre"
+        else:
+            self.lock_feedback_msg = f"Falsches Muster ({self.failed_attempts}/5)"
+        return (True, False)
+
+    def _draw_lock_fb(
+        self,
+        title: str,
+        subtitle: str,
+        drawn_nodes: Sequence[int] = (),
+        show_lines: bool = False,
+        error_msg: str = "",
+        allow_cancel: bool = True,
+        flash: bool = True,
+    ) -> List[eink_renderer.HitBox]:
+        """Render lock/enrollment PNG to OUT_PNG and push to framebuffer."""
+        hits = pattern_lock.render_lock_screen(
+            out_path=OUT_PNG,
+            width=self.width,
+            height=self.height,
+            title=title,
+            subtitle=subtitle,
+            drawn_nodes=drawn_nodes,
+            show_lines=show_lines,
+            error_msg=error_msg,
+            allow_cancel=allow_cancel,
+        )
+        cmd = [self.fbink_bin, "-q"]
+        if flash:
+            cmd.extend(["-c", "-f"])
+        cmd.extend(["-g", f"file={OUT_PNG},halign=CENTER,valign=CENTER"])
+        subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return hits
+
+    def run_pattern_enrollment(self) -> int:
+        """Interactive 2-step 3x3 pattern setup directly on the Kindle touchscreen."""
+        if libevdev is None:
+            raise RuntimeError("libevdev ist auf diesem System nicht verfügbar")
+
+        first_seq: Optional[List[int]] = None
+        err_msg = ""
+        fd = open(self.touch_device, "rb")
+        try:
+            os.set_blocking(fd.fileno(), False)
+            dev = libevdev.Device(fd)
+            self.acquire_ui(dev)
+            layout = pattern_lock.grid_layout(self.width, self.height)
+
+            cur_slot = 0
+            slots: Dict[int, Dict[str, Any]] = {0: {"x": None, "y": None, "tid": -1}}
+            btn_touch: Optional[int] = None
+            drag_nodes: List[int] = []
+
+            def redraw_enroll(flash: bool = True) -> None:
+                step = "1/2" if first_seq is None else "2/2"
+                sub = "Neues 3x3-Muster zeichnen" if first_seq is None else "Muster zur Bestätigung erneut zeichnen"
+                self._draw_lock_fb(
+                    title=f"Muster festlegen ({step})",
+                    subtitle=sub,
+                    drawn_nodes=(),
+                    show_lines=False,
+                    error_msg=err_msg,
+                    allow_cancel=True,
+                    flash=flash,
+                )
+
+            redraw_enroll(flash=True)
+            bx0, by0, bx1, by1 = layout["cancel_rect"]
+
+            while True:
+                rlist, _, _ = select.select([fd], [], [], 120.0)
+                if not rlist:
+                    print("Enrollment timed out")
+                    return 1
+                try:
+                    for ev in dev.events():
+                        if ev.matches(libevdev.EV_ABS.ABS_MT_SLOT):
+                            cur_slot = ev.value
+                            slots.setdefault(cur_slot, {"x": None, "y": None, "tid": -1})
+                        elif ev.matches(libevdev.EV_ABS.ABS_MT_TRACKING_ID):
+                            slots.setdefault(cur_slot, {"x": None, "y": None, "tid": -1})
+                            slots[cur_slot]["tid"] = ev.value
+                        elif ev.matches(libevdev.EV_ABS.ABS_MT_POSITION_X):
+                            slots.setdefault(cur_slot, {"x": None, "y": None, "tid": -1})
+                            slots[cur_slot]["x"] = ev.value
+                        elif ev.matches(libevdev.EV_ABS.ABS_MT_POSITION_Y):
+                            slots.setdefault(cur_slot, {"x": None, "y": None, "tid": -1})
+                            slots[cur_slot]["y"] = ev.value
+                        elif ev.matches(libevdev.EV_ABS.ABS_X):
+                            slots.setdefault(cur_slot, {"x": None, "y": None, "tid": -1})
+                            if slots[cur_slot]["x"] is None:
+                                slots[cur_slot]["x"] = ev.value
+                        elif ev.matches(libevdev.EV_ABS.ABS_Y):
+                            slots.setdefault(cur_slot, {"x": None, "y": None, "tid": -1})
+                            if slots[cur_slot]["y"] is None:
+                                slots[cur_slot]["y"] = ev.value
+                        elif ev.matches(libevdev.EV_KEY.BTN_TOUCH):
+                            btn_touch = ev.value
+                        elif ev.matches(libevdev.EV_SYN.SYN_REPORT):
+                            s0 = slots.get(0, {})
+                            if s0.get("x") is None or s0.get("y") is None:
+                                continue
+                            px, py = common.scale_touch_point(
+                                int(s0["x"]), int(s0["y"]), self.touch_bounds, self.width, self.height
+                            )
+                            released = (s0.get("tid") == -1) or (btn_touch == 0)
+                            hit = pattern_lock.hit_node(px, py, layout)
+                            if hit is not None:
+                                drag_nodes = pattern_lock.append_node(drag_nodes, hit)
+
+                            if released:
+                                seq = list(drag_nodes)
+                                drag_nodes.clear()
+                                s0["x"] = None
+                                s0["y"] = None
+                                btn_touch = None
+
+                                if len(seq) <= 1 and bx0 <= px <= bx1 and by0 <= py <= by1:
+                                    print("Enrollment cancelled")
+                                    return 1
+
+                                if len(seq) < pattern_lock.MIN_PATTERN_NODES:
+                                    err_msg = f"Mindestens {pattern_lock.MIN_PATTERN_NODES} Punkte verbinden"
+                                    redraw_enroll(flash=False)
+                                    continue
+
+                                if first_seq is None:
+                                    first_seq = seq
+                                    err_msg = ""
+                                    self._draw_lock_fb(
+                                        title="Muster festlegen (1/2)",
+                                        subtitle=f"Erfasst ({len(seq)} Punkte)",
+                                        drawn_nodes=seq,
+                                        show_lines=True,
+                                        allow_cancel=False,
+                                        flash=False,
+                                    )
+                                    time.sleep(0.9)
+                                    redraw_enroll(flash=True)
+                                elif seq != first_seq:
+                                    first_seq = None
+                                    err_msg = "Muster stimmt nicht überein"
+                                    redraw_enroll(flash=True)
+                                else:
+                                    new_hash = pattern_lock.hash_pattern(seq)
+                                    new_mode = self.lock_mode if self.lock_mode != "off" else "control"
+                                    common.update_config_values(
+                                        {"LOCK_PATTERN_HASH": new_hash, "LOCK_MODE": new_mode},
+                                        self.cfg_path,
+                                    )
+                                    self._draw_lock_fb(
+                                        title="Muster gespeichert",
+                                        subtitle=f"Modus: {new_mode} · Bereit",
+                                        drawn_nodes=seq,
+                                        show_lines=True,
+                                        allow_cancel=False,
+                                        flash=True,
+                                    )
+                                    time.sleep(1.1)
+                                    print(f"Pattern saved (mode={new_mode})")
+                                    return 0
+                except BlockingIOError:
+                    pass
+                except libevdev.EventsDroppedException:
+                    pass
+        finally:
+            self.release_ui()
+            try:
+                fd.close()
+            except Exception:
+                pass
 
     def acquire_ui(self, dev: Any) -> None:
         """Acquire preventScreenSaver, EVIOCGRAB, and pause awesome/pillow if grab succeeded."""
@@ -713,11 +1011,15 @@ class TouchDashboardApp:
             down_x: Optional[int] = None
             down_y: Optional[int] = None
             btn_touch: Optional[int] = None
+            drag_nodes: List[int] = []
             last_action_ts = 0.0
             last_refresh_ts = time.time()
 
             while self.running:
                 timeout = max(1.0, current_refresh_sec() - (time.time() - last_refresh_ts))
+                if self.lock_mode == "full" and self.is_lock_enabled() and self.is_unlocked() and not self.lock_screen_active:
+                    timeout = min(timeout, max(1.0, self.unlocked_until - time.time()))
+
                 rlist, _, _ = select.select([fd, wake_r], [], [], timeout)
                 if not self.running:
                     break
@@ -735,13 +1037,21 @@ class TouchDashboardApp:
                             last_refresh_ts = time.time()
 
                 if not rlist:
-                    self.load_data(force_config=False, force_history=True)
-                    self.render_current(flash=False)
-                    last_refresh_ts = time.time()
+                    if self.lock_mode == "full" and self.is_lock_enabled() and not self.is_unlocked() and not self.lock_screen_active:
+                        self.lock_screen_active = True
+                        self.lock_feedback_msg = ""
+                        self.render_current(flash=True)
+                    elif (time.time() - last_refresh_ts) >= current_refresh_sec():
+                        self.load_data(force_config=False, force_history=True)
+                        if not self.lock_screen_active:
+                            self.render_current(flash=False)
+                        last_refresh_ts = time.time()
                     continue
 
                 if fd not in rlist:
                     continue
+
+                lock_layout = pattern_lock.grid_layout(self.width, self.height) if self.lock_screen_active else None
 
                 try:
                     for ev in dev.events():
@@ -783,31 +1093,44 @@ class TouchDashboardApp:
                                 down_y = s0["y"]
 
                             released = (s0.get("tid") == -1) or (btn_touch == 0)
-                            if released and s0.get("x") is not None and s0.get("y") is not None:
-                                now = time.time()
+                            if s0.get("x") is not None and s0.get("y") is not None:
                                 cx, cy = common.scale_touch_point(
                                     int(s0["x"]), int(s0["y"]), self.touch_bounds, self.width, self.height
                                 )
-                                dx0, dy0 = common.scale_touch_point(
-                                    int(down_x if down_x is not None else s0["x"]),
-                                    int(down_y if down_y is not None else s0["y"]),
-                                    self.touch_bounds,
-                                    self.width,
-                                    self.height,
-                                )
+                                if lock_layout is not None:
+                                    hit = pattern_lock.hit_node(cx, cy, lock_layout)
+                                    if hit is not None:
+                                        drag_nodes = pattern_lock.append_node(drag_nodes, hit)
 
-                                if (now - last_action_ts) >= 0.30:
-                                    last_action_ts = now
-                                    redraw, flash = self.handle_gesture(dx0, dy0, cx, cy)
-                                    if redraw and self.running:
-                                        self.render_current(flash=flash)
-                                        last_refresh_ts = time.time()
+                                if released:
+                                    now = time.time()
+                                    dx0, dy0 = common.scale_touch_point(
+                                        int(down_x if down_x is not None else s0["x"]),
+                                        int(down_y if down_y is not None else s0["y"]),
+                                        self.touch_bounds,
+                                        self.width,
+                                        self.height,
+                                    )
+                                    seq_copy = list(drag_nodes)
+                                    drag_nodes.clear()
 
-                                s0["x"] = None
-                                s0["y"] = None
-                                down_x = None
-                                down_y = None
-                                btn_touch = None
+                                    if (now - last_action_ts) >= 0.30:
+                                        last_action_ts = now
+                                        if self.lock_screen_active:
+                                            redraw, flash = self._handle_lock_release(cx, cy, seq_copy)
+                                            lock_layout = pattern_lock.grid_layout(self.width, self.height) if self.lock_screen_active else None
+                                        else:
+                                            redraw, flash = self.handle_gesture(dx0, dy0, cx, cy)
+                                            lock_layout = pattern_lock.grid_layout(self.width, self.height) if self.lock_screen_active else None
+                                        if redraw and self.running:
+                                            self.render_current(flash=flash)
+                                            last_refresh_ts = time.time()
+
+                                    s0["x"] = None
+                                    s0["y"] = None
+                                    down_x = None
+                                    down_y = None
+                                    btn_touch = None
                 except BlockingIOError:
                     pass
                 except libevdev.EventsDroppedException:
@@ -838,9 +1161,25 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Kindle PW2 Interactive HA Touch Dashboard")
     parser.add_argument("--render-only", action="store_true", help="Fetch HA data, render view 0, and exit")
     parser.add_argument("--self-test", action="store_true", help="Run automated HA sync, swipe, and render self-test")
+    parser.add_argument("--set-pattern", action="store_true", help="Draw and save a new 3x3 lock pattern on screen")
+    parser.add_argument("--set-pattern-seq", default="", help="Set 3x3 pattern non-interactively (e.g. 1-2-3-6-9)")
+    parser.add_argument("--clear-pattern", action="store_true", help="Remove configured 3x3 lock pattern and disable lock")
     args = parser.parse_args()
 
     app = TouchDashboardApp()
+    if args.clear_pattern:
+        common.update_config_values({"LOCK_PATTERN_HASH": "", "LOCK_MODE": "off"}, app.cfg_path)
+        print("Pattern removed (LOCK_MODE=off)")
+        sys.exit(0)
+    if args.set_pattern_seq:
+        seq = pattern_lock.parse_pattern_str(args.set_pattern_seq)
+        new_hash = pattern_lock.hash_pattern(seq)
+        new_mode = app.lock_mode if app.lock_mode != "off" else "control"
+        common.update_config_values({"LOCK_PATTERN_HASH": new_hash, "LOCK_MODE": new_mode}, app.cfg_path)
+        print(f"Pattern saved ({len(seq)} nodes, LOCK_MODE={new_mode})")
+        sys.exit(0)
+    if args.set_pattern:
+        sys.exit(app.run_pattern_enrollment())
     if args.self_test:
         sys.exit(app.run_self_test())
     if args.render_only:

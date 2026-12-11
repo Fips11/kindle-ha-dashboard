@@ -98,6 +98,28 @@ powershell -ExecutionPolicy Bypass -File .\scripts\deploy_ha_component.ps1 -HaHo
 
 Im selben Subnetz taucht der Kindle nach dem Start per Zeroconf unter `Einstellungen -> Geräte & Dienste` auf. Bei Betrieb über VPN oder getrennte Subnetze die Integration einfach manuell mit der Kindle-IP und Port `8099` hinzufügen.
 
+## 3x3-Mustersperre
+
+Optional lässt sich eine 3x3-Wischsperre wie bei Android aktivieren (`LOCK_MODE="off"` ab Werk, damit man sich nicht versehentlich aussperrt). Das Muster muss mindestens 4 Punkte auf dem 3x3-Raster (`1` oben links bis `9` unten rechts) umfassen; zwischendurch übersprungene Punkte auf derselben Linie werden automatisch mitgenommen.
+
+Das Muster wird direkt auf dem Gerät oder per SSH festgelegt (gespeichert wird nur ein gesalzener SHA-256-Hash in `config.sh`):
+
+- Am Kindle im KUAL-Menü unter `HA Dashboard` -> `Muster festlegen (3x3)` das Muster zweimal hintereinander auf dem Touchscreen aufziehen. Über `Muster entfernen` lässt es sich wieder löschen.
+- Per SSH oder Terminal:
+
+```sh
+/mnt/us/extensions/ha_dashboard/bin/dashboard.sh set_pattern 1-2-3-6-9
+/mnt/us/extensions/ha_dashboard/bin/dashboard.sh clear_pattern
+```
+
+Über `LOCK_MODE` in `config.sh` oder über Home Assistant (`Sperrmodus`, `Sperr-Timeout`, `Jetzt sperren`, `Mustersperre`) steuerst du das Verhalten:
+
+- `off`: Keine Sperre (Standard).
+- `control`: Dashboard bleibt sichtbar, aber Schaltbefehle, Helligkeit und der Exit-Button verlangen erst das Muster und bleiben danach für `LOCK_TIMEOUT_SEC` (15 bis 600 s, Standard 60 s) freigeschaltet.
+- `full`: Nach Ablauf des Timeouts überdeckt der Sperrbildschirm die gesamte Anzeige.
+
+Nach 5 falschen Versuchen sperrt die Eingabe für 30 Sekunden.
+
 ## Sicherheitshinweise
 
 - Das HA-Token liegt unverschlüsselt auf dem USB-Speicher des Kindles (`/mnt/us/extensions/ha_dashboard/config.sh`). Am besten einen eigenen HA-Benutzer ohne Admin-Rechte anlegen und nur dessen Token benutzen.

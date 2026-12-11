@@ -433,6 +433,39 @@ case "${1:-status}" in
     autostart_uninstall)
         /bin/sh "${EXT_DIR}/bin/install_autostart.sh" uninstall
         ;;
+    set_pattern)
+        was_touch=0
+        if is_touch_running; then
+            was_touch=1
+            stop_pidfile "$TOUCH_PID_FILE" "Touch-Dashboard" "touch_dashboard.py" || true
+        fi
+        if [ -n "${2:-}" ]; then
+            "$PYTHON" "${EXT_DIR}/bin/touch_dashboard.py" --set-pattern-seq "$2"
+            rc=$?
+        else
+            "$PYTHON" "${EXT_DIR}/bin/touch_dashboard.py" --set-pattern
+            rc=$?
+        fi
+        if [ "$was_touch" -eq 1 ]; then
+            do_touch
+        fi
+        exit "$rc"
+        ;;
+    clear_pattern)
+        was_touch=0
+        if is_touch_running; then
+            was_touch=1
+            stop_pidfile "$TOUCH_PID_FILE" "Touch-Dashboard" "touch_dashboard.py" || true
+        fi
+        "$PYTHON" "${EXT_DIR}/bin/touch_dashboard.py" --clear-pattern
+        rc=$?
+        if [ "$was_touch" -eq 1 ]; then
+            do_touch
+        elif [ "${QUIET_STATUS:-0}" != "1" ]; then
+            banner_msg "Muster entfernt"
+        fi
+        exit "$rc"
+        ;;
     autostart_boot)
         do_autostart_boot
         ;;
@@ -455,7 +488,7 @@ case "${1:-status}" in
         do_loop
         ;;
     *)
-        echo "Usage: $0 {touch|demo|fetch|start|stop|status|autostart_on|autostart_off|autostart_install|autostart_uninstall}" >&2
+        echo "Usage: $0 {touch|demo|fetch|start|stop|status|set_pattern|clear_pattern|autostart_on|autostart_off|autostart_install|autostart_uninstall}" >&2
         exit 2
         ;;
 esac

@@ -48,16 +48,26 @@
     },
     "binary_sensor": {
       "charging": { "name": "Charging" },
-      "dashboard_active": { "name": "Dashboard active" }
+      "dashboard_active": { "name": "Dashboard active" },
+      "unlocked": { "name": "Pattern lock" }
     },
     "light": {
       "frontlight": { "name": "Frontlight" }
     },
     "select": {
-      "active_view_select": { "name": "View" }
+      "active_view_select": { "name": "View" },
+      "lock_mode": {
+        "name": "Lock mode",
+        "state": {
+          "off": "Off",
+          "control": "Controls only",
+          "full": "Full screen"
+        }
+      }
     },
     "number": {
-      "refresh_interval": { "name": "Refresh interval" }
+      "refresh_interval": { "name": "Refresh interval" },
+      "lock_timeout": { "name": "Lock timeout" }
     },
     "text": {
       "dashboard_path": { "name": "Dashboard path" }
@@ -67,7 +77,8 @@
     },
     "button": {
       "refresh": { "name": "Refresh now" },
-      "full_refresh": { "name": "Full E-Ink refresh" }
+      "full_refresh": { "name": "Full E-Ink refresh" },
+      "lock_now": { "name": "Lock now" }
     }
   }
 }
