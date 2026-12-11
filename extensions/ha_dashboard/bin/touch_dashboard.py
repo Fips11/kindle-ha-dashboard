@@ -1154,12 +1154,16 @@ class TouchDashboardApp:
 
                                     if (now - last_action_ts) >= 0.30:
                                         last_action_ts = now
-                                        if self.lock_screen_active:
-                                            redraw, flash = self._handle_lock_release(cx, cy, seq_copy)
-                                            lock_layout = pattern_lock.grid_layout(self.width, self.height) if self.lock_screen_active else None
-                                        else:
-                                            redraw, flash = self.handle_gesture(dx0, dy0, cx, cy)
-                                            lock_layout = pattern_lock.grid_layout(self.width, self.height) if self.lock_screen_active else None
+                                        try:
+                                            if self.lock_screen_active:
+                                                redraw, flash = self._handle_lock_release(cx, cy, seq_copy)
+                                                lock_layout = pattern_lock.grid_layout(self.width, self.height) if self.lock_screen_active else None
+                                            else:
+                                                redraw, flash = self.handle_gesture(dx0, dy0, cx, cy)
+                                                lock_layout = pattern_lock.grid_layout(self.width, self.height) if self.lock_screen_active else None
+                                        except Exception as exc:
+                                            self.logger.exception("Unhandled error while handling touch gesture: %s", exc)
+                                            redraw, flash = False, False
                                         if redraw and self.running:
                                             self.render_current(flash=flash)
                                             last_refresh_ts = time.time()

@@ -219,7 +219,7 @@ def normalize_lang(lang: Any) -> str:
     return clean if clean in SUPPORTED_LANGS else DEFAULT_LANG
 
 
-def t(lang: str, key: str, **kwargs: Any) -> str:
+def t(lang: str, key: str, /, **kwargs: Any) -> str:
     """Look up localized string for key and format optional placeholders."""
     norm = normalize_lang(lang)
     table = STRINGS.get(norm, STRINGS[DEFAULT_LANG])

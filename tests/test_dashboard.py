@@ -458,6 +458,38 @@ class TestTouchDashboard(unittest.TestCase):
                 hnd.close()
                 app.logger.removeHandler(hnd)
 
+    def test_chart_tap_cycles_timeframe_without_i18n_collision(self) -> None:
+        self.assertEqual(i18n.t("en", "chart_range", key="Temp", hours=48), "Chart 'Temp': range 48h")
+        self.assertEqual(i18n.t("de", "chart_range", key="Temp", hours=48), "Diagramm 'Temp': Zeitraum 48h")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.sh")
+            log_path = os.path.join(tmp, "test.log")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(f'LOG_FILE="{log_path}"\nUI_LANG="de"\n')
+
+            app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+            app.views = [
+                {
+                    "title": "Übersicht",
+                    "cards": [
+                        {"type": "history-graph", "title": "Temp", "hours_to_show": 24, "entities": ["sensor.temp_a"]},
+                    ],
+                }
+            ]
+            app.hit_boxes = [("chart_hours", (20, 200, 738, 560), "Temp")]
+            app.load_view_history = lambda force=False: {}  # type: ignore[method-assign]
+
+            redraw, flash = app.handle_gesture(300, 350, 302, 352)
+            self.assertEqual((redraw, flash), (True, False))
+            self.assertEqual(app.chart_hours["Temp"], 48)
+            self.assertIn("Temp", app.last_action)
+            self.assertIn("48h", app.last_action)
+
+            for hnd in list(app.logger.handlers):
+                hnd.close()
+                app.logger.removeHandler(hnd)
+
 
 class TestPatternLock(unittest.TestCase):
     """Tests for Android-style 3x3 pattern lock math, hashing, rendering, and app lock flow."""
