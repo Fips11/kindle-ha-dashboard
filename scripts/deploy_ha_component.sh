@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Deploys custom_components/kindle_ha_dashboard to Home Assistant via SSH + sudo (Linux/macOS).
+set -euo pipefail
+
+HA_HOST="192.168.178.204"
+PORT=22
+USER_NAME="fips"
+
+usage() {
+  cat <<'EOF'
+Usage: deploy_ha_component.sh [OPTIONS]
+  --host HOST    Home Assistant host/IP (default: 192.168.178.204)
+  --port PORT    SSH port (default: 22)
+  --user USER    SSH user with sudo permissions (default: fips)
+  -h, --help     Show help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --host) HA_HOST="$2"; shift 2 ;;
+    --port) PORT="$2"; shift 2 ;;
+    --user) USER_NAME="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
+  esac
+done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+LOCAL_COMP_DIR="$PROJECT_ROOT/custom_components/kindle_ha_dashboard"
+
+if [[ ! -d "$LOCAL_COMP_DIR" ]]; then
+  echo "Component directory not found: $LOCAL_COMP_DIR" >&2
+  exit 1
+fi
+
+REMOTE_SCRIPT="$(python3 - "$LOCAL_COMP_DIR" <<'PY'
+import base64, os, sys
+
+comp_dir = sys.argv[1]
+lines = [
+    "set -e",
+    "if [ -d /config ]; then BASE=/config; elif [ -d /homeassistant ]; then BASE=/homeassistant; else echo 'No HA config dir found' >&2; exit 1; fi",
+    'TARGET="$BASE/custom_components/kindle_ha_dashboard"',
+    'mkdir -p "$TARGET/translations"',
+]
+for root, dirs, files in os.walk(comp_dir):
+    dirs[:] = [d for d in dirs if d != "__pycache__"]
+    for name in sorted(files):
+        if name.endswith((".pyc", ".pyo")):
+            continue
+        full = os.path.join(root, name)
+        rel = os.path.relpath(full, comp_dir).replace("\\", "/")
+        rel_parent = "/" + os.path.dirname(rel) if "/" in rel else ""
+        with open(full, "r", encoding="utf-8") as fh:
+            txt = fh.read().replace("\r\n", "\n")
+        b64 = base64.b64encode(txt.encode("utf-8")).decode("ascii")
+        lines.append(f'mkdir -p "$TARGET{rel_parent}" && printf "%s" "{b64}" | base64 -d > "$TARGET/{rel}"')
+
+lines.append('ls -laR "$TARGET"')
+print("\n".join(lines))
+PY
+)"
+
+echo "Deploying custom_components/kindle_ha_dashboard to ${USER_NAME}@${HA_HOST}:${PORT}..."
+printf '%s\n' "$REMOTE_SCRIPT" | ssh -o BatchMode=yes -o ConnectTimeout=8 \
+  -c aes256-ctr -m hmac-sha2-256-etm@openssh.com \
+  -p "$PORT" "${USER_NAME}@${HA_HOST}" "tr -d '\r' | sudo sh"

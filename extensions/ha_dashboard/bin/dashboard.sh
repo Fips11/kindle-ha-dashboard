@@ -4,17 +4,10 @@
 
 EXT_DIR="/mnt/us/extensions/ha_dashboard"
 CFG_FILE="${EXT_DIR}/config.sh"
-FBINK="/mnt/us/usbnet/bin/fbink"
-CURL="/mnt/us/usbnet/bin/curl"
-PYTHON="/usr/bin/python3"
-
-PID_FILE="/tmp/ha_dashboard.pid"
-TOUCH_PID_FILE="/tmp/ha_dashboard_touch.pid"
-AUTOSTART_FLAG="${EXT_DIR}/autostart"
-IMG_FILE="/tmp/ha_dashboard.png"
-DEMO_FILE="/tmp/ha_dashboard_demo.png"
-ETAG_FILE="/tmp/ha_dashboard.etag"
-HDR_FILE="/tmp/ha_dashboard_headers.txt"
+FBINK=""
+CURL=""
+PYTHON=""
+WLAN_IFACE=""
 
 # Defaults, werden durch config.sh überschrieben
 HA_URL="http://192.168.178.204"
@@ -24,17 +17,69 @@ AUTH_HEADER=""
 REFRESH_INTERVAL_SEC=300
 SLEEP_MODE="active"
 FRONTLIGHT_LEVEL=""
+FRONTLIGHT_MAX=24
 FALLBACK_TO_DEMO=1
 API_PORT=8099
 MDNS_ENABLED=1
+FBINK_BIN=""
 LOG_FILE="/tmp/ha_dashboard.log"
 LOG_MAX_BYTES=262144
+
+PID_FILE="/tmp/ha_dashboard.pid"
+TOUCH_PID_FILE="/tmp/ha_dashboard_touch.pid"
+AUTOSTART_FLAG="${EXT_DIR}/autostart"
+IMG_FILE="/tmp/ha_dashboard.png"
+DEMO_FILE="/tmp/ha_dashboard_demo.png"
+ETAG_FILE="/tmp/ha_dashboard.etag"
+HDR_FILE="/tmp/ha_dashboard_headers.txt"
 
 if [ -f "$CFG_FILE" ]; then
     # shellcheck source=/dev/null
     . "$CFG_FILE"
 fi
 HA_PROBE_URL="${HA_PROBE_URL:-${HA_URL%/}/}"
+
+detect_tools() {
+    for _cand in "$FBINK_BIN" /mnt/us/usbnet/bin/fbink /usr/bin/fbink /mnt/us/bin/fbink /mnt/us/libkh/bin/fbink "$(command -v fbink 2>/dev/null || true)"; do
+        if [ -n "$_cand" ] && [ -x "$_cand" ]; then
+            if ! "$_cand" -v 2>&1 | grep -q "Image=No"; then
+                FBINK="$_cand"
+                break
+            fi
+            [ -z "$FBINK" ] && FBINK="$_cand"
+        fi
+    done
+    FBINK="${FBINK:-/mnt/us/usbnet/bin/fbink}"
+
+    for _cand in /mnt/us/usbnet/bin/curl /usr/bin/curl "$(command -v curl 2>/dev/null || true)"; do
+        if [ -n "$_cand" ] && [ -x "$_cand" ]; then
+            CURL="$_cand"
+            break
+        fi
+    done
+    CURL="${CURL:-curl}"
+
+    for _cand in /usr/bin/python3 /mnt/us/python3/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+        if [ -n "$_cand" ] && [ -x "$_cand" ]; then
+            PYTHON="$_cand"
+            break
+        fi
+    done
+    PYTHON="${PYTHON:-python3}"
+
+    WLAN_IFACE="$(route -n 2>/dev/null | awk '$1=="0.0.0.0" { print $8; exit }')"
+    if [ -z "$WLAN_IFACE" ]; then
+        for _ifc in wlan0 mlan0 eth0; do
+            if [ -e "/sys/class/net/$_ifc" ]; then
+                WLAN_IFACE="$_ifc"
+                break
+            fi
+        done
+    fi
+    WLAN_IFACE="${WLAN_IFACE:-wlan0}"
+}
+
+detect_tools
 
 rotate_log() {
     [ -f "$LOG_FILE" ] || return 0
@@ -60,13 +105,14 @@ banner_msg() {
 ensure_firewall() {
     command -v iptables >/dev/null 2>&1 || return 0
     _api_port="${API_PORT:-8099}"
-    if ! iptables -S INPUT 2>/dev/null | grep -q " -i wlan0 .* --dport ${_api_port} "; then
-        iptables -I INPUT -i wlan0 -p tcp --dport "$_api_port" -j ACCEPT >/dev/null 2>&1 || true
-        log_msg "INFO" "Firewall geöffnet: wlan0 TCP $_api_port"
+    _ifc="${WLAN_IFACE:-wlan0}"
+    if ! iptables -S INPUT 2>/dev/null | grep -q " -i ${_ifc} .* --dport ${_api_port} "; then
+        iptables -I INPUT -i "$_ifc" -p tcp --dport "$_api_port" -j ACCEPT >/dev/null 2>&1 || true
+        log_msg "INFO" "Firewall geöffnet: $_ifc TCP $_api_port"
     fi
-    if [ "${MDNS_ENABLED:-1}" = "1" ] && ! iptables -S INPUT 2>/dev/null | grep -q " -i wlan0 .* --dport 5353 "; then
-        iptables -I INPUT -i wlan0 -p udp --dport 5353 -j ACCEPT >/dev/null 2>&1 || true
-        log_msg "INFO" "Firewall geöffnet: wlan0 UDP 5353 (mDNS)"
+    if [ "${MDNS_ENABLED:-1}" = "1" ] && ! iptables -S INPUT 2>/dev/null | grep -q " -i ${_ifc} .* --dport 5353 "; then
+        iptables -I INPUT -i "$_ifc" -p udp --dport 5353 -j ACCEPT >/dev/null 2>&1 || true
+        log_msg "INFO" "Firewall geöffnet: $_ifc UDP 5353 (mDNS)"
     fi
 }
 
@@ -326,10 +372,11 @@ do_autostart_boot() {
     if [ ! -f "$AUTOSTART_FLAG" ]; then
         return 0
     fi
-    log_msg "INFO" "Autostart beim Boot gestartet — warte auf awesome/wlan0"
+    _ifc="${WLAN_IFACE:-wlan0}"
+    log_msg "INFO" "Autostart beim Boot gestartet — warte auf awesome/$_ifc"
     waited=0
     while [ "$waited" -lt 25 ]; do
-        if pidof awesome >/dev/null 2>&1 && ifconfig wlan0 2>/dev/null | grep -q "inet addr:"; then
+        if pidof awesome >/dev/null 2>&1 && ifconfig "$_ifc" 2>/dev/null | grep -q "inet addr:"; then
             break
         fi
         sleep 2
@@ -380,6 +427,12 @@ case "${1:-status}" in
     autostart_off)
         do_autostart_off
         ;;
+    autostart_install)
+        /bin/sh "${EXT_DIR}/bin/install_autostart.sh" install
+        ;;
+    autostart_uninstall)
+        /bin/sh "${EXT_DIR}/bin/install_autostart.sh" uninstall
+        ;;
     autostart_boot)
         do_autostart_boot
         ;;
@@ -402,7 +455,7 @@ case "${1:-status}" in
         do_loop
         ;;
     *)
-        echo "Usage: $0 {touch|demo|fetch|start|stop|status|autostart_on|autostart_off}" >&2
+        echo "Usage: $0 {touch|demo|fetch|start|stop|status|autostart_on|autostart_off|autostart_install|autostart_uninstall}" >&2
         exit 2
         ;;
 esac

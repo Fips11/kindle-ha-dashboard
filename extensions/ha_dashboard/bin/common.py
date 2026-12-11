@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Shared configuration, logging, font loading, and atomic file helpers."""
+"""Shared configuration, hardware auto-detection, logging, font loading, and atomic helpers."""
 
 from __future__ import annotations
 
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import re
+import shutil
 import subprocess
 import sys
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 from PIL import ImageFont
 
@@ -31,6 +33,11 @@ DEFAULT_CONFIG: Dict[str, str] = {
     "API_PORT": "8099",
     "API_TOKEN": "",
     "MDNS_ENABLED": "1",
+    "FBINK_BIN": "",
+    "TOUCH_DEVICE": "",
+    "SCREEN_WIDTH": "",
+    "SCREEN_HEIGHT": "",
+    "FRONTLIGHT_MAX": "24",
     "LOG_FILE": DEFAULT_LOG_FILE,
     "LOG_MAX_BYTES": str(DEFAULT_LOG_MAX_BYTES),
 }
@@ -151,6 +158,14 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
         with open(cfg_path, "r", encoding="utf-8", errors="replace") as fh:
             existing_lines = fh.read().splitlines()
 
+    int_keys = {
+        "REFRESH_INTERVAL_SEC",
+        "API_PORT",
+        "MDNS_ENABLED",
+        "LOG_MAX_BYTES",
+        "FALLBACK_TO_DEMO",
+        "FRONTLIGHT_MAX",
+    }
     remaining = dict(updates)
     new_lines = []
     for line in existing_lines:
@@ -160,7 +175,7 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
             key = stripped.split("=", 1)[0].strip()
             if key in remaining:
                 val_str = str(remaining.pop(key)).replace('"', "")
-                if key in ("REFRESH_INTERVAL_SEC", "API_PORT", "MDNS_ENABLED", "LOG_MAX_BYTES", "FALLBACK_TO_DEMO") and val_str.isdigit():
+                if key in int_keys and val_str.isdigit():
                     new_lines.append(f"{key}={val_str}")
                 else:
                     new_lines.append(f'{key}="{val_str}"')
@@ -170,9 +185,286 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
 
     for key, val in remaining.items():
         val_str = str(val).replace('"', "")
-        if key in ("REFRESH_INTERVAL_SEC", "API_PORT", "MDNS_ENABLED", "LOG_MAX_BYTES", "FALLBACK_TO_DEMO") and val_str.isdigit():
+        if key in int_keys and val_str.isdigit():
             new_lines.append(f"{key}={val_str}")
         else:
             new_lines.append(f'{key}="{val_str}"')
 
     atomic_write_text(cfg_path, "\n".join(new_lines) + "\n")
+
+
+def find_fbink(override: str = "") -> str:
+    """Locate an FBInk binary, preferring one compiled with Image (-g) support."""
+    candidates = []
+    if override:
+        candidates.append(override)
+    candidates.extend(
+        [
+            "/mnt/us/usbnet/bin/fbink",
+            "/usr/bin/fbink",
+            "/mnt/us/bin/fbink",
+            "/mnt/us/libkh/bin/fbink",
+        ]
+    )
+    which_bin = shutil.which("fbink")
+    if which_bin:
+        candidates.append(which_bin)
+
+    seen = set()
+    existing = []
+    for cand in candidates:
+        if cand and cand not in seen and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            seen.add(cand)
+            existing.append(cand)
+
+    for cand in existing:
+        try:
+            proc = subprocess.run(
+                [cand, "-v"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            if "Image=No" not in (proc.stdout or ""):
+                return cand
+        except Exception:
+            continue
+
+    return existing[0] if existing else "/mnt/us/usbnet/bin/fbink"
+
+
+def find_font_pair() -> Tuple[str, str]:
+    """Locate suitable Bold and Regular TrueType fonts across Kindle models."""
+    search_dirs = [
+        os.path.join(EXT_DIR, "fonts"),
+        "/mnt/us/koreader/fonts/noto",
+        "/usr/java/lib/fonts",
+        "/mnt/us/fonts",
+    ]
+    bold_names = (
+        "NotoSans-Bold.ttf",
+        "Amazon-Ember-Bold.ttf",
+        "Bookerly-Bold.ttf",
+        "AmazonEmberBold-Bold.ttf",
+        "Baskerville-Bold.ttf",
+    )
+    reg_names = (
+        "NotoSans-Regular.ttf",
+        "Amazon-Ember-Regular.ttf",
+        "Bookerly-Regular.ttf",
+        "AmazonEmberBold-Regular.ttf",
+        "Baskerville-Regular.ttf",
+    )
+
+    bold_path = FONT_BOLD
+    reg_path = FONT_REG
+
+    found_bold = False
+    found_reg = False
+    for d in search_dirs:
+        if not os.path.isdir(d):
+            continue
+        if not found_bold:
+            for name in bold_names:
+                p = os.path.join(d, name)
+                if os.path.isfile(p):
+                    bold_path = p
+                    found_bold = True
+                    break
+        if not found_reg:
+            for name in reg_names:
+                p = os.path.join(d, name)
+                if os.path.isfile(p):
+                    reg_path = p
+                    found_reg = True
+                    break
+        if found_bold and found_reg:
+            break
+
+    return bold_path, reg_path
+
+
+def parse_fbink_eval(output: str) -> Dict[str, str]:
+    """Parse key=value pairs from `fbink -e` shell output."""
+    parsed: Dict[str, str] = {}
+    for m in re.finditer(r"([A-Za-z0-9_]+)=('([^']*)'|([^;\s]+))", output or ""):
+        key = m.group(1)
+        val = m.group(3) if m.group(3) is not None else (m.group(4) or "")
+        parsed[key] = val
+    return parsed
+
+
+def detect_display_info(
+    fbink_bin: Optional[str] = None,
+    cfg: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Detect active Kindle display geometry and device metadata via fbink -e / sysfs."""
+    info: Dict[str, Any] = {
+        "width": 758,
+        "height": 1024,
+        "dpi": 212,
+        "device_name": "Kindle",
+        "device_codename": "",
+        "device_platform": "",
+    }
+    fb_bin = fbink_bin or find_fbink((cfg or {}).get("FBINK_BIN", ""))
+    if fb_bin and os.path.isfile(fb_bin):
+        eval_out = run_cmd([fb_bin, "-e"], timeout=3.0)
+        ev = parse_fbink_eval(eval_out)
+        for w_key in ("viewWidth", "screenWidth"):
+            if ev.get(w_key, "").isdigit() and int(ev[w_key]) >= 200:
+                info["width"] = int(ev[w_key])
+                break
+        for h_key in ("viewHeight", "screenHeight"):
+            if ev.get(h_key, "").isdigit() and int(ev[h_key]) >= 200:
+                info["height"] = int(ev[h_key])
+                break
+        if ev.get("DPI", "").isdigit() and int(ev["DPI"]) > 0:
+            info["dpi"] = int(ev["DPI"])
+        if ev.get("deviceName"):
+            info["device_name"] = ev["deviceName"]
+        if ev.get("deviceCodename"):
+            info["device_codename"] = ev["deviceCodename"]
+        if ev.get("devicePlatform"):
+            info["device_platform"] = ev["devicePlatform"]
+    else:
+        fb_vs = "/sys/class/graphics/fb0/virtual_size"
+        if os.path.exists(fb_vs):
+            try:
+                with open(fb_vs, "r", encoding="ascii", errors="ignore") as fh:
+                    parts = fh.read().strip().split(",")
+                if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                    vw, vh = int(parts[0]), int(parts[1])
+                    if vw >= 200 and 200 <= vh <= 4096:
+                        info["width"] = vw
+            except Exception:
+                pass
+
+    if cfg:
+        if str(cfg.get("SCREEN_WIDTH", "")).isdigit():
+            info["width"] = int(cfg["SCREEN_WIDTH"])
+        if str(cfg.get("SCREEN_HEIGHT", "")).isdigit():
+            info["height"] = int(cfg["SCREEN_HEIGHT"])
+    return info
+
+
+def detect_touch_device(
+    override: str = "",
+) -> Tuple[str, Optional[Tuple[int, int, int, int]]]:
+    """Find multitouch/touch /dev/input/event* path and axis bounds via libevdev."""
+    try:
+        import glob
+        import libevdev  # type: ignore[import-not-found]
+    except ImportError:
+        return (override or "/dev/input/event1", None)
+
+    candidates = [override] if override else sorted(glob.glob("/dev/input/event*"))
+    fallback_path: Optional[str] = None
+    fallback_bounds: Optional[Tuple[int, int, int, int]] = None
+
+    for path in candidates:
+        if not path or not os.path.exists(path):
+            continue
+        try:
+            with open(path, "rb") as fh:
+                dev = libevdev.Device(fh)
+                if dev.has(libevdev.EV_ABS.ABS_MT_POSITION_X) and dev.has(libevdev.EV_ABS.ABS_MT_POSITION_Y):
+                    ax = dev.absinfo[libevdev.EV_ABS.ABS_MT_POSITION_X]
+                    ay = dev.absinfo[libevdev.EV_ABS.ABS_MT_POSITION_Y]
+                    return (path, (int(ax.minimum), int(ax.maximum), int(ay.minimum), int(ay.maximum)))
+                if fallback_path is None and dev.has(libevdev.EV_ABS.ABS_X) and dev.has(libevdev.EV_ABS.ABS_Y):
+                    ax = dev.absinfo[libevdev.EV_ABS.ABS_X]
+                    ay = dev.absinfo[libevdev.EV_ABS.ABS_Y]
+                    fallback_path = path
+                    fallback_bounds = (int(ax.minimum), int(ax.maximum), int(ay.minimum), int(ay.maximum))
+        except Exception:
+            continue
+
+    if fallback_path is not None:
+        return (fallback_path, fallback_bounds)
+    return (override or "/dev/input/event1", None)
+
+
+def scale_touch_point(
+    raw_x: int,
+    raw_y: int,
+    bounds: Optional[Tuple[int, int, int, int]],
+    width: int,
+    height: int,
+) -> Tuple[int, int]:
+    """Scale raw evdev touch coordinates into display [0..width-1] x [0..height-1]."""
+    if bounds is None:
+        return (
+            max(0, min(width - 1, int(raw_x))),
+            max(0, min(height - 1, int(raw_y))),
+        )
+    min_x, max_x, min_y, max_y = bounds
+    span_x = max_x - min_x
+    span_y = max_y - min_y
+    if span_x <= 0 or span_y <= 0:
+        return (
+            max(0, min(width - 1, int(raw_x))),
+            max(0, min(height - 1, int(raw_y))),
+        )
+    if (min_x, max_x, min_y, max_y) == (0, width - 1, 0, height - 1):
+        return (
+            max(0, min(width - 1, int(raw_x))),
+            max(0, min(height - 1, int(raw_y))),
+        )
+    sx = int(round((float(raw_x - min_x) / float(span_x)) * float(width - 1)))
+    sy = int(round((float(raw_y - min_y) / float(span_y)) * float(height - 1)))
+    return (max(0, min(width - 1, sx)), max(0, min(height - 1, sy)))
+
+
+def _parse_first_int(text: str) -> Optional[int]:
+    m = re.search(r"-?\d+", text or "")
+    return int(m.group(0)) if m else None
+
+
+def read_battery_info() -> Dict[str, Optional[int]]:
+    """Read battery percentage, mV, and mA via gasgauge-info with sysfs fallback."""
+    pct = _parse_first_int(run_cmd(["gasgauge-info", "-c"]))
+    mv = _parse_first_int(run_cmd(["gasgauge-info", "-v"]))
+    ma = _parse_first_int(run_cmd(["gasgauge-info", "-l"]))
+
+    if pct is None:
+        import glob
+
+        for base in sorted(glob.glob("/sys/class/power_supply/*")):
+            cap_p = os.path.join(base, "capacity")
+            if os.path.exists(cap_p):
+                try:
+                    with open(cap_p, "r", encoding="ascii", errors="ignore") as fh:
+                        pct = _parse_first_int(fh.read())
+                    v_p = os.path.join(base, "voltage_now")
+                    c_p = os.path.join(base, "current_now")
+                    if mv is None and os.path.exists(v_p):
+                        with open(v_p, "r", encoding="ascii", errors="ignore") as fh:
+                            v_raw = _parse_first_int(fh.read())
+                        if v_raw is not None:
+                            mv = v_raw // 1000 if v_raw > 10000 else v_raw
+                    if ma is None and os.path.exists(c_p):
+                        with open(c_p, "r", encoding="ascii", errors="ignore") as fh:
+                            c_raw = _parse_first_int(fh.read())
+                        if c_raw is not None:
+                            ma = c_raw // 1000 if abs(c_raw) > 10000 else c_raw
+                    break
+                except Exception:
+                    continue
+
+    return {"pct": pct, "mv": mv, "ma": ma}
+
+
+def detect_wlan_iface() -> str:
+    """Detect active Wi-Fi interface from routing table or sysfs, defaulting to wlan0."""
+    rt = run_cmd(["/sbin/route", "-n"]) or run_cmd(["route", "-n"])
+    for line in rt.splitlines():
+        parts = line.split()
+        if len(parts) >= 8 and parts[0] == "0.0.0.0":
+            return parts[7]
+    for cand in ("wlan0", "mlan0", "eth0"):
+        if os.path.exists(f"/sys/class/net/{cand}"):
+            return cand
+    return "wlan0"

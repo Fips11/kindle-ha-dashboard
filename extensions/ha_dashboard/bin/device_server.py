@@ -40,19 +40,20 @@ def get_device_id(mac: str = "") -> str:
     return "PW2_0001"
 
 
-def get_wlan_info() -> Tuple[str, str]:
-    """Return (ipv4, mac) for wlan0 using sysfs and /sbin/ifconfig."""
+def get_wlan_info(iface: Optional[str] = None) -> Tuple[str, str]:
+    """Return (ipv4, mac) for active WLAN interface using sysfs and /sbin/ifconfig."""
+    dev = iface or common.detect_wlan_iface()
     ip = ""
     mac = ""
     try:
-        sys_mac = "/sys/class/net/wlan0/address"
+        sys_mac = f"/sys/class/net/{dev}/address"
         if os.path.exists(sys_mac):
             with open(sys_mac, "r", encoding="ascii", errors="ignore") as fh:
                 mac = fh.read().strip().upper()
     except Exception:
         pass
 
-    out = common.run_cmd(["/sbin/ifconfig", "wlan0"]) or common.run_cmd(["ifconfig", "wlan0"])
+    out = common.run_cmd(["/sbin/ifconfig", dev]) or common.run_cmd(["ifconfig", dev])
     if out:
         m_ip = re.search(r"inet addr:([0-9.]+)", out)
         if m_ip:
@@ -198,8 +199,8 @@ class MdnsAnnouncer:
         self.model = model
         self.sw_version = sw_version
         clean_id = re.sub(r"[^A-Za-z0-9_-]", "", device_id) or "0001"
-        self.instance_fqdn = f"Kindle-PW2-{clean_id}.{SERVICE_TYPE}"
-        self.host_fqdn = f"kindle-pw2-{clean_id.lower()}.local."
+        self.instance_fqdn = f"Kindle-{clean_id}.{SERVICE_TYPE}"
+        self.host_fqdn = f"kindle-{clean_id.lower()}.local."
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._sock: Optional[socket.socket] = None

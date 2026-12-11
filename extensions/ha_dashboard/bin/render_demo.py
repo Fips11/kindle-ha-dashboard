@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render a crisp 758x1024 8-bit grayscale E-Ink demo dashboard PNG on the Kindle PW2."""
+"""Render a crisp adaptive 8-bit grayscale E-Ink demo dashboard PNG on any Kindle."""
 
 from __future__ import annotations
 
@@ -19,15 +19,10 @@ if BIN_DIR not in sys.path:
 import common  # noqa: E402
 import ha_client  # noqa: E402
 
-WIDTH = 758
-HEIGHT = 1024
 
-
-def get_wlan_ip() -> str:
-    """Parse wlan0 IPv4 address from ifconfig."""
-    out = common.run_cmd(["/sbin/ifconfig", "wlan0"])
-    if not out:
-        out = common.run_cmd(["ifconfig", "wlan0"])
+def get_wlan_ip(iface: str) -> str:
+    """Parse IPv4 address for iface from ifconfig."""
+    out = common.run_cmd(["/sbin/ifconfig", iface]) or common.run_cmd(["ifconfig", iface])
     m = re.search(r"inet addr:([0-9.]+)", out)
     return m.group(1) if m else "getrennt"
 
@@ -50,29 +45,47 @@ def draw_card(
     f_title: Any,
     f_label: Any,
     f_val: Any,
+    sx: Any,
+    sy: Any,
 ) -> None:
     """Draw a clean high-contrast E-Ink card with key-value rows."""
     draw.rectangle([x0, y0, x1, y1], fill=255, outline=0, width=2)
-    draw.rectangle([x0, y0, x1, y0 + 44], fill=232, outline=0, width=2)
-    draw.text((x0 + 18, y0 + 10), title, font=f_title, fill=0)
+    draw.rectangle([x0, y0, x1, y0 + sy(44)], fill=232, outline=0, width=2)
+    draw.text((x0 + sx(18), y0 + sy(10)), title, font=f_title, fill=0)
 
-    y = y0 + 62
+    y = y0 + sy(62)
     for label, value in rows:
-        draw.text((x0 + 18, y), label, font=f_label, fill=70)
-        draw.text((x0 + 228, y), value, font=f_val, fill=0)
-        y += 38
+        draw.text((x0 + sx(18), y), label, font=f_label, fill=70)
+        draw.text((x0 + sx(228), y), value, font=f_val, fill=0)
+        y += sy(38)
 
 
 def main() -> None:
     out_path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/ha_dashboard_demo.png"
     cfg = common.parse_config()
+    disp = common.detect_display_info(cfg=cfg)
+    width = int(disp["width"])
+    height = int(disp["height"])
+    scale = min(width / 758.0, height / 1024.0)
 
-    batt_pct = common.run_cmd(["gasgauge-info", "-c"]) or "?"
-    batt_mv = common.run_cmd(["gasgauge-info", "-v"]) or "?"
-    batt_ma = common.run_cmd(["gasgauge-info", "-l"]) or "?"
+    def sx(v: float) -> int:
+        return int(round(v * width / 758.0))
+
+    def sy(v: float) -> int:
+        return int(round(v * height / 1024.0))
+
+    def sc(v: float) -> int:
+        return max(1, int(round(v * scale)))
+
+    batt = common.read_battery_info()
+    batt_pct = f"{batt['pct']}%" if batt["pct"] is not None else "?"
+    batt_mv = f"{batt['mv']} mV" if batt["mv"] is not None else "?"
+    batt_ma = f"{batt['ma']} mA" if batt["ma"] is not None else "?"
     fl_val = common.run_cmd(["lipc-get-prop", "com.lab126.powerd", "flIntensity"]) or "?"
+    fl_max = cfg.get("FRONTLIGHT_MAX", "24") or "24"
     wifi_sig = common.run_cmd(["lipc-get-prop", "com.lab126.wifid", "signalStrength"]) or "?"
-    wlan_ip = get_wlan_ip()
+    iface = common.detect_wlan_iface()
+    wlan_ip = get_wlan_ip(iface)
     up_str = get_uptime_short()
     ha_status = ha_client.probe_http(cfg["HA_PROBE_URL"], timeout=2.0)
 
@@ -80,50 +93,52 @@ def main() -> None:
     now_date = time.strftime("%d.%m.%Y")
     now_full = time.strftime("%d.%m.%Y %H:%M:%S")
 
-    img = Image.new("L", (WIDTH, HEIGHT), 255)
+    img = Image.new("L", (width, height), 255)
     draw = ImageDraw.Draw(img)
 
-    f_h1 = common.load_font(common.FONT_BOLD, 30)
-    f_clock = common.load_font(common.FONT_BOLD, 46)
-    f_sub = common.load_font(common.FONT_REG, 21)
-    f_card = common.load_font(common.FONT_BOLD, 22)
-    f_label = common.load_font(common.FONT_REG, 20)
-    f_val = common.load_font(common.FONT_BOLD, 19)
-    f_small = common.load_font(common.FONT_REG, 18)
+    bold_path, reg_path = common.find_font_pair()
+    f_h1 = common.load_font(bold_path, sc(30))
+    f_clock = common.load_font(bold_path, sc(46))
+    f_sub = common.load_font(reg_path, sc(21))
+    f_card = common.load_font(bold_path, sc(22))
+    f_label = common.load_font(reg_path, sc(20))
+    f_val = common.load_font(bold_path, sc(19))
+    f_small = common.load_font(reg_path, sc(18))
 
+    dev_label = disp.get("device_name") or "Kindle"
     # Header block
-    draw.rectangle([28, 28, WIDTH - 28, 152], fill=0)
-    draw.text((48, 48), "Kindle PW2 · E-Ink Dashboard", font=f_h1, fill=255)
-    draw.text((48, 96), "KUAL Client-Testmodus (758×1024 Graustufen)", font=f_sub, fill=220)
-    draw.text((WIDTH - 178, 44), now_time, font=f_clock, fill=255)
-    draw.text((WIDTH - 170, 104), now_date, font=f_sub, fill=220)
+    draw.rectangle([sx(28), sy(28), width - sx(28), sy(152)], fill=0)
+    draw.text((sx(48), sy(48)), f"{dev_label} · E-Ink Dashboard", font=f_h1, fill=255)
+    draw.text((sx(48), sy(96)), f"KUAL Client-Testmodus ({width}×{height} Graustufen)", font=f_sub, fill=220)
+    draw.text((width - sx(178), sy(44)), now_time, font=f_clock, fill=255)
+    draw.text((width - sx(170), sy(104)), now_date, font=f_sub, fill=220)
 
     # Card 1: System & Akku
     draw_card(
         draw,
-        28, 178, WIDTH - 28, 412,
+        sx(28), sy(178), width - sx(28), sy(412),
         "1. System & Akku (Live-Telemetrie)",
         [
             ("Akkustand:", f"{batt_pct} ({batt_mv}, {batt_ma})"),
-            ("Frontlight:", f"{fl_val} / 24"),
+            ("Frontlight:", f"{fl_val} / {fl_max}"),
             ("Laufzeit (Uptime):", up_str),
-            ("Display / Client:", "758×1024 Y8 · USBNet FBInk + Python 3.9"),
+            ("Display / Client:", f"{width}×{height} Y8 · FBInk + Python 3"),
         ],
-        f_card, f_label, f_val,
+        f_card, f_label, f_val, sx, sy,
     )
 
     # Card 2: Netzwerk & Home Assistant
     draw_card(
         draw,
-        28, 436, WIDTH - 28, 670,
+        sx(28), sy(436), width - sx(28), sy(670),
         "2. Netzwerk & Home Assistant",
         [
-            ("WLAN-IP (wlan0):", f"{wlan_ip} (Signal {wifi_sig})"),
+            (f"WLAN-IP ({iface}):", f"{wlan_ip} (Signal {wifi_sig})"),
             ("HA-Probe-Ziel:", cfg["HA_PROBE_URL"] or "nicht gesetzt"),
             ("HA-Status:", ha_status),
             ("ETag / 304-Cache:", "Aktiv (vermeidet unnötigen E-Ink-Flash)"),
         ],
-        f_card, f_label, f_val,
+        f_card, f_label, f_val, sx, sy,
     )
 
     # Card 3: Dashboard-Konfiguration
@@ -133,7 +148,7 @@ def main() -> None:
         url_label = url_label[:35] + "..."
     draw_card(
         draw,
-        28, 694, WIDTH - 28, 928,
+        sx(28), sy(694), width - sx(28), sy(928),
         "3. Client-Konfiguration (config.sh)",
         [
             ("DASHBOARD_URL:", url_label),
@@ -141,13 +156,13 @@ def main() -> None:
             ("Nächster Schritt:", "Touch-Dashboard in KUAL starten"),
             ("Bedienung (KUAL):", "KUAL -> HA Dashboard -> Start / Stop"),
         ],
-        f_card, f_label, f_val,
+        f_card, f_label, f_val, sx, sy,
     )
 
     # Footer
-    draw.line([(28, 954), (WIDTH - 28, 954)], fill=120, width=2)
+    draw.line([(sx(28), sy(954)), (width - sx(28), sy(954))], fill=120, width=2)
     draw.text(
-        (32, 968),
+        (sx(32), sy(968)),
         f"Aktualisiert: {now_full}   ·   Zurück zu KOReader/Kindle: Tippen oder KUAL",
         font=f_small,
         fill=60,

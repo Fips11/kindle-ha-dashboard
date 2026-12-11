@@ -85,6 +85,28 @@
 					"refresh": true,
 					"status": false,
 					"internal": "status Touch-Dashboard Autostart deaktivieren"
+				},
+				{
+					"name": "Autostart-Dienst installieren",
+					"if": "\"/etc/upstart/ha-dashboard.conf\" -f!",
+					"action": "./bin/dashboard.sh",
+					"params": "autostart_install",
+					"priority": 8,
+					"exitmenu": false,
+					"refresh": true,
+					"status": false,
+					"internal": "status Upstart-Dienst im System installieren"
+				},
+				{
+					"name": "Autostart-Dienst deinstallieren",
+					"if": "\"/etc/upstart/ha-dashboard.conf\" -f",
+					"action": "./bin/dashboard.sh",
+					"params": "autostart_uninstall",
+					"priority": 8,
+					"exitmenu": false,
+					"refresh": true,
+					"status": false,
+					"internal": "status Upstart-Dienst entfernen"
 				}
 			]
 		}

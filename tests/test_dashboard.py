@@ -88,6 +88,33 @@ class TestCommon(unittest.TestCase):
                 raw = fh.read()
             self.assertIn("# Kommentar", raw)
 
+    def test_parse_fbink_eval_and_touch_scaling(self) -> None:
+        pw2 = "viewWidth=758;viewHeight=1024;DPI=212;deviceName='PaperWhite 2';deviceCodename='Pinot';"
+        pw3 = "viewWidth=1072;viewHeight=1448;DPI=300;deviceName='PaperWhite 3';deviceCodename='Muscat';"
+        oasis = "viewWidth=1264;viewHeight=1680;DPI=300;deviceName='Oasis 3';deviceCodename='Stork';"
+
+        for raw, exp_w, exp_h, exp_name in (
+            (pw2, 758, 1024, "PaperWhite 2"),
+            (pw3, 1072, 1448, "PaperWhite 3"),
+            (oasis, 1264, 1680, "Oasis 3"),
+        ):
+            ev = common.parse_fbink_eval(raw)
+            self.assertEqual(int(ev["viewWidth"]), exp_w)
+            self.assertEqual(int(ev["viewHeight"]), exp_h)
+            self.assertEqual(ev["deviceName"], exp_name)
+
+        # Override from config takes precedence
+        disp = common.detect_display_info(fbink_bin="/nonexistent/fbink", cfg={"SCREEN_WIDTH": "1072", "SCREEN_HEIGHT": "1448"})
+        self.assertEqual((disp["width"], disp["height"]), (1072, 1448))
+
+        # 1:1 scaling on PW2
+        self.assertEqual(common.scale_touch_point(320, 512, (0, 757, 0, 1023), 758, 1024), (320, 512))
+        # Normalized 0..4095 touchscreen scaled onto 1072x1448
+        self.assertEqual(common.scale_touch_point(0, 0, (0, 4095, 0, 4095), 1072, 1448), (0, 0))
+        self.assertEqual(common.scale_touch_point(4095, 4095, (0, 4095, 0, 4095), 1072, 1448), (1071, 1447))
+        mx, my = common.scale_touch_point(2048, 2048, (0, 4095, 0, 4095), 1072, 1448)
+        self.assertTrue(534 <= mx <= 537 and 722 <= my <= 725)
+
 
 class TestDeviceServer(unittest.TestCase):
     """Tests for mDNS packet encoding/query parsing and HTTP Device API."""
@@ -272,6 +299,33 @@ class TestEinkRenderer(unittest.TestCase):
 
             chart_hits = [payload for kind, _rect, payload in hit_boxes if kind == "chart_hours"]
             self.assertEqual(chart_hits, [c[0] for c in charts])
+
+    def test_multi_resolution_renderer_smoke(self) -> None:
+        now = time.time()
+        view = {
+            "title": "Räume",
+            "cards": [
+                {"type": "tile", "entity": "light.flur"},
+                {"type": "gauge", "entity": "sensor.cop", "min": 0, "max": 6},
+                {"type": "history-graph", "title": "Temp", "entities": ["sensor.temp_a"]},
+            ],
+        }
+        states = {
+            "light.flur": {"state": "on", "attributes": {"friendly_name": "Flur"}},
+            "sensor.cop": {"state": "4.2", "attributes": {"friendly_name": "COP"}},
+            "sensor.temp_a": {"state": "21.0", "attributes": {"unit_of_measurement": "°C"}},
+        }
+        history = {"sensor.temp_a": [(now - 3600, 20.5), (now, 21.0)]}
+        with tempfile.TemporaryDirectory() as tmp:
+            for w, h in ((600, 800), (758, 1024), (1072, 1448), (1264, 1680)):
+                r = eink_renderer.EinkDashboardRenderer(width=w, height=h)
+                out_png = os.path.join(tmp, f"page_{w}x{h}.png")
+                hits = r.render_view(out_png, [view], 0, states, history, {}, {"batt": "85%", "fl": 10}, "OK", "12:00:00")
+                with Image.open(out_png) as im:
+                    self.assertEqual(im.size, (w, h))
+                    self.assertEqual(im.mode, "L")
+                for _kind, (x0, y0, x1, y1), _payload in hits:
+                    self.assertTrue(0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h)
 
 
 class TestTouchDashboard(unittest.TestCase):

@@ -38,6 +38,13 @@ API_PORT=8099
 API_TOKEN=""
 MDNS_ENABLED=1
 
+# Optionale Geräte-Overrides (leer = automatische Erkennung für alle Kindle-Modelle)
+FBINK_BIN=""
+TOUCH_DEVICE=""
+SCREEN_WIDTH=""
+SCREEN_HEIGHT=""
+FRONTLIGHT_MAX=24
+
 # RAM-Logdatei und maximale Loggröße in Bytes (schont den Kindle-Flashspeicher)
 LOG_FILE="/tmp/ha_dashboard.log"
 LOG_MAX_BYTES=262144

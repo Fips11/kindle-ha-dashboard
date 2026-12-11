@@ -32,8 +32,6 @@ import ha_client  # noqa: E402
 
 WIDTH = eink_renderer.WIDTH
 HEIGHT = eink_renderer.HEIGHT
-FBINK = "/mnt/us/usbnet/bin/fbink"
-INPUT_DEV = "/dev/input/event1"
 PID_FILE = "/tmp/ha_dashboard_touch.pid"
 OUT_PNG = "/tmp/ha_dashboard_touch.png"
 
@@ -42,7 +40,7 @@ HISTORY_CACHE_MAX_ENTRIES = 16
 
 
 def get_frontlight() -> int:
-    """Read current frontlight intensity (0..24)."""
+    """Read current frontlight intensity."""
     val = common.run_cmd(["lipc-get-prop", "com.lab126.powerd", "flIntensity"])
     try:
         return int(val)
@@ -50,9 +48,9 @@ def get_frontlight() -> int:
         return 0
 
 
-def set_frontlight(level: int) -> int:
-    """Set Kindle frontlight intensity clamped to 0..24."""
-    clamped = max(0, min(24, int(level)))
+def set_frontlight(level: int, max_level: int = 24) -> int:
+    """Set Kindle frontlight intensity clamped to 0..max_level."""
+    clamped = max(0, min(max(1, int(max_level)), int(level)))
     subprocess.call(
         ["lipc-set-prop", "-i", "com.lab126.powerd", "flIntensity", str(clamped)],
         stdout=subprocess.DEVNULL,
@@ -61,13 +59,13 @@ def set_frontlight(level: int) -> int:
     return clamped
 
 
-def classify_gesture(down_x: int, down_y: int, cur_x: int, cur_y: int) -> str:
+def classify_gesture(down_x: int, down_y: int, cur_x: int, cur_y: int, swipe_px: int = 90) -> str:
     """Classify a finger press-release into swipe_left, swipe_right, or tap."""
     dx = cur_x - down_x
     dy = cur_y - down_y
-    if dx <= -90 and abs(dx) > abs(dy) * 1.3:
+    if dx <= -swipe_px and abs(dx) > abs(dy) * 1.3:
         return "swipe_left"
-    if dx >= 90 and abs(dx) > abs(dy) * 1.3:
+    if dx >= swipe_px and abs(dx) > abs(dy) * 1.3:
         return "swipe_right"
     return "tap"
 
@@ -94,7 +92,20 @@ class TouchDashboardApp:
             log_file=self.cfg.get("LOG_FILE") or common.DEFAULT_LOG_FILE,
             max_bytes=max_bytes,
         )
-        self.renderer = eink_renderer.EinkDashboardRenderer()
+        self.fbink_bin = common.find_fbink(self.cfg.get("FBINK_BIN", ""))
+        self.display_info = common.detect_display_info(self.fbink_bin, self.cfg)
+        self.width = int(self.display_info["width"])
+        self.height = int(self.display_info["height"])
+        self.swipe_px = max(60, int(round(90.0 * self.width / float(WIDTH))))
+        try:
+            self.frontlight_max = max(1, int(self.cfg.get("FRONTLIGHT_MAX", "24") or 24))
+        except Exception:
+            self.frontlight_max = 24
+        self.touch_device, self.touch_bounds = common.detect_touch_device(self.cfg.get("TOUCH_DEVICE", ""))
+        raw_name = str(self.display_info.get("device_name") or "Kindle").strip()
+        self.model_name = raw_name if raw_name.lower().startswith("kindle") else f"Kindle {raw_name}"
+
+        self.renderer = eink_renderer.EinkDashboardRenderer(width=self.width, height=self.height)
         self.views: List[Dict[str, Any]] = []
         self.view_idx = 0
         self.states: Dict[str, Dict[str, Any]] = {}
@@ -114,10 +125,21 @@ class TouchDashboardApp:
         self._status_snapshot: Dict[str, Any] = {}
         self._api_server: Optional[device_server.KindleApiServer] = None
         self._mdns: Optional[device_server.MdnsAnnouncer] = None
-        ip, mac = device_server.get_wlan_info()
+        self._wlan_iface = common.detect_wlan_iface()
+        ip, mac = device_server.get_wlan_info(self._wlan_iface)
         self._ip = ip
         self._mac = mac
         self._device_id = device_server.get_device_id(mac)
+        self.logger.info(
+            "Hardware erkannt: %s (%sx%s), fbink=%s, touch=%s bounds=%s, wlan=%s",
+            self.model_name,
+            self.width,
+            self.height,
+            self.fbink_bin,
+            self.touch_device,
+            self.touch_bounds,
+            self._wlan_iface,
+        )
 
     def _prune_history_cache(self, now: float) -> None:
         """Evict expired entries and enforce bounded RAM cache size."""
@@ -200,11 +222,13 @@ class TouchDashboardApp:
         return merged
 
     def render_current(self, out_path: str = OUT_PNG, flash: bool = False) -> None:
-        """Render active view to PNG and display on /dev/fb0 via USBNet FBInk."""
+        """Render active view to PNG and display on /dev/fb0 via FBInk."""
         hist_map = self.load_view_history(force=False)
+        batt_info = common.read_battery_info()
         telemetry = {
-            "batt": common.run_cmd(["gasgauge-info", "-c"]) or "?",
+            "batt": f"{batt_info['pct']}%" if batt_info["pct"] is not None else "?",
             "fl": get_frontlight(),
+            "fl_max": self.frontlight_max,
         }
         self.hit_boxes = self.renderer.render_view(
             out_path=out_path,
@@ -226,7 +250,7 @@ class TouchDashboardApp:
         else:
             self.partial_count = 0
 
-        cmd = [FBINK, "-q"]
+        cmd = [self.fbink_bin, "-q"]
         if flash:
             cmd.extend(["-c", "-f"])
         cmd.extend(["-g", f"file={out_path},halign=CENTER,valign=CENTER"])
@@ -235,24 +259,18 @@ class TouchDashboardApp:
             self.logger.warning("FBInk-Aufruf beendete mit rc=%s", rc)
         self._refresh_status_snapshot(telemetry=telemetry)
 
-    def _parse_int(self, val: str) -> Optional[int]:
-        digits = "".join(ch for ch in str(val or "") if ch.isdigit() or ch == "-")
-        try:
-            return int(digits) if digits else None
-        except ValueError:
-            return None
-
     def _refresh_status_snapshot(self, telemetry: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Build thread-safe device status dictionary from live hardware + app state."""
-        ip, mac = device_server.get_wlan_info()
+        ip, mac = device_server.get_wlan_info(self._wlan_iface)
         if ip:
             self._ip = ip
         if mac:
             self._mac = mac
 
-        batt_pct = self._parse_int(common.run_cmd(["gasgauge-info", "-c"]))
-        batt_mv = self._parse_int(common.run_cmd(["gasgauge-info", "-v"]))
-        batt_ma = self._parse_int(common.run_cmd(["gasgauge-info", "-l"]))
+        batt_info = common.read_battery_info()
+        batt_pct = batt_info["pct"]
+        batt_mv = batt_info["mv"]
+        batt_ma = batt_info["ma"]
         fl = telemetry["fl"] if telemetry and isinstance(telemetry.get("fl"), int) else get_frontlight()
         wifi_sig = common.run_cmd(["lipc-get-prop", "com.lab126.wifid", "signalStrength"]) or ""
         uptime = common.run_cmd(["uptime"])
@@ -274,9 +292,11 @@ class TouchDashboardApp:
 
         snap = {
             "device_id": self._device_id,
-            "name": "Kindle Paperwhite 2",
-            "model": "Kindle Paperwhite 2",
+            "name": self.model_name,
+            "model": self.model_name,
             "sw_version": "1.1.0",
+            "screen_width": self.width,
+            "screen_height": self.height,
             "mac": self._mac,
             "ip": self._ip,
             "api_port": api_port,
@@ -334,9 +354,8 @@ class TouchDashboardApp:
             try:
                 action = str(cmd.get("action", "")).strip()
                 if action == "set_frontlight":
-                    lvl = max(0, min(24, int(cmd["level"])))
-                    set_frontlight(lvl)
-                    self.last_action = f"HA: Frontlight -> {lvl}/24"
+                    lvl = set_frontlight(int(cmd["level"]), self.frontlight_max)
+                    self.last_action = f"HA: Frontlight -> {lvl}/{self.frontlight_max}"
                     redraw = True
                 elif action == "set_view":
                     target_idx: Optional[int] = None
@@ -431,7 +450,7 @@ class TouchDashboardApp:
 
     def handle_gesture(self, down_x: int, down_y: int, cur_x: int, cur_y: int) -> Tuple[bool, bool]:
         """Process swipe or tap. Returns (should_redraw, flash)."""
-        kind = classify_gesture(down_x, down_y, cur_x, cur_y)
+        kind = classify_gesture(down_x, down_y, cur_x, cur_y, swipe_px=self.swipe_px)
         num_views = max(1, len(self.views))
 
         if kind == "swipe_left":
@@ -476,14 +495,14 @@ class TouchDashboardApp:
 
         if action == "fl_minus":
             cur = get_frontlight()
-            nv = set_frontlight(cur - 3)
-            self.last_action = f"Frontlight: {cur} -> {nv}/24"
+            nv = set_frontlight(cur - 3, self.frontlight_max)
+            self.last_action = f"Frontlight: {cur} -> {nv}/{self.frontlight_max}"
             return (True, False)
 
         if action == "fl_plus":
             cur = get_frontlight()
-            nv = set_frontlight(cur + 3)
-            self.last_action = f"Frontlight: {cur} -> {nv}/24"
+            nv = set_frontlight(cur + 3, self.frontlight_max)
+            self.last_action = f"Frontlight: {cur} -> {nv}/{self.frontlight_max}"
             return (True, False)
 
         if action == "exit":
@@ -610,7 +629,7 @@ class TouchDashboardApp:
             self.last_action = f"Self-Test Ansicht {idx + 1}/{len(self.views)}"
             self.render_current(out_path=page_path, flash=(idx == 0))
             with Image.open(page_path) as im:
-                ok = (im.size == (WIDTH, HEIGHT)) and (im.mode == "L")
+                ok = (im.size == (self.width, self.height)) and (im.mode == "L")
                 results.append((f"render_view_{idx}", ok, f"{page_path} {im.size} {im.mode}"))
 
         results.append(("history_points", hist_total > 0, f"points={hist_total}"))
@@ -675,13 +694,14 @@ class TouchDashboardApp:
                     port=self._api_server.server_port,
                     device_id=self._device_id,
                     mac=self._mac,
+                    model=self.model_name,
                 )
                 self._mdns.start()
             except Exception as exc:
                 self.logger.warning("mDNS-Announcer Start fehlgeschlagen: %s", exc)
                 self._mdns = None
 
-        fd = open(INPUT_DEV, "rb")
+        fd = open(self.touch_device, "rb")
         try:
             os.set_blocking(fd.fileno(), False)
             dev = libevdev.Device(fd)
@@ -741,6 +761,18 @@ class TouchDashboardApp:
                             slots[cur_slot]["y"] = ev.value
                             if cur_slot == 0 and down_y is None:
                                 down_y = ev.value
+                        elif ev.matches(libevdev.EV_ABS.ABS_X):
+                            slots.setdefault(cur_slot, {"x": None, "y": None, "tid": -1})
+                            if slots[cur_slot]["x"] is None:
+                                slots[cur_slot]["x"] = ev.value
+                            if cur_slot == 0 and down_x is None:
+                                down_x = ev.value
+                        elif ev.matches(libevdev.EV_ABS.ABS_Y):
+                            slots.setdefault(cur_slot, {"x": None, "y": None, "tid": -1})
+                            if slots[cur_slot]["y"] is None:
+                                slots[cur_slot]["y"] = ev.value
+                            if cur_slot == 0 and down_y is None:
+                                down_y = ev.value
                         elif ev.matches(libevdev.EV_KEY.BTN_TOUCH):
                             btn_touch = ev.value
                         elif ev.matches(libevdev.EV_SYN.SYN_REPORT):
@@ -753,10 +785,16 @@ class TouchDashboardApp:
                             released = (s0.get("tid") == -1) or (btn_touch == 0)
                             if released and s0.get("x") is not None and s0.get("y") is not None:
                                 now = time.time()
-                                cx = max(0, min(WIDTH - 1, int(s0["x"])))
-                                cy = max(0, min(HEIGHT - 1, int(s0["y"])))
-                                dx0 = max(0, min(WIDTH - 1, int(down_x if down_x is not None else cx)))
-                                dy0 = max(0, min(HEIGHT - 1, int(down_y if down_y is not None else cy)))
+                                cx, cy = common.scale_touch_point(
+                                    int(s0["x"]), int(s0["y"]), self.touch_bounds, self.width, self.height
+                                )
+                                dx0, dy0 = common.scale_touch_point(
+                                    int(down_x if down_x is not None else s0["x"]),
+                                    int(down_y if down_y is not None else s0["y"]),
+                                    self.touch_bounds,
+                                    self.width,
+                                    self.height,
+                                )
 
                                 if (now - last_action_ts) >= 0.30:
                                     last_action_ts = now
