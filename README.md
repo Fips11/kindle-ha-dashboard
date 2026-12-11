@@ -77,13 +77,30 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_ssh.ps1 -KindleHost 1
   ./scripts/install_autostart.sh --host 192.168.178.58 --action install
   ```
 
-### Home Assistant Integration deployen
+### Home Assistant Integration installieren
+
+#### Option 1: Über HACS / Community Marketplace (Custom Repository)
+1. In Home Assistant **HACS → Integrationen → ⋮ (Menü) → Benutzerdefinierte Repositorys** öffnen.
+2. Repository-URL `https://github.com/Fips11/kindle-ha-dashboard` mit Kategorie **Integration** hinzufügen.
+3. **Kindle HA E-Ink Dashboard** installieren und Home Assistant neu starten.
+
+#### Option 2: Direkt per Deploy-Skript (Entwicklung / LAN)
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\deploy_ha_component.ps1
 ```
 ```bash
 ./scripts/deploy_ha_component.sh
 ```
+
+### Release- & Veröffentlichungs-Checkliste (GitHub / HACS)
+Das Repository enthält bereits `hacs.json`, `LICENSE` (MIT), `issue_tracker` in `manifest.json` sowie `.github/workflows/validate.yml` (`tests`, `hassfest`, `hacs`). Für die öffentliche Bereitstellung fehlen nur noch:
+1. Öffentliches GitHub-Repository **`Fips11/kindle-ha-dashboard`** mit Beschreibung und Topics (`home-assistant`, `hacs`, `kindle`, `e-ink`) anlegen und `main` + Release-Tag `v1.1.0` pushen:
+   ```bash
+   git remote add origin https://github.com/Fips11/kindle-ha-dashboard.git
+   git push -u origin main --tags
+   ```
+2. Auf GitHub ein Release für `v1.1.0` veröffentlichen.
+3. *(Optional für den offiziellen HACS-Standardkatalog)* Icon/Logo in `home-assistant/brands` einreichen, danach `ignore: brands` in `.github/workflows/validate.yml` entfernen und einen PR bei `hacs/default` öffnen.
 
 ## Tests & Logging
 

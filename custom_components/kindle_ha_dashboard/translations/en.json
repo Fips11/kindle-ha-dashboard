@@ -32,6 +32,7 @@
     "abort": {
       "already_configured": "This Kindle device is already configured.",
       "cannot_connect": "Discovered Kindle did not respond on /api/status.",
+      "reconfigure_successful": "Configuration successfully updated.",
       "unique_id_mismatch": "Device ID does not match the existing entry."
     }
   },

@@ -9,15 +9,31 @@ import py_compile
 import tempfile
 import unittest
 
-COMP_DIR = os.path.abspath(
-    os.path.join(
-        os.path.dirname(__file__), "..", "custom_components", "kindle_ha_dashboard"
-    )
-)
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+COMP_DIR = os.path.join(REPO_ROOT, "custom_components", "kindle_ha_dashboard")
+
+
+def _key_shape(obj: object) -> object:
+    """Return nested dict key structure without leaf values."""
+    if isinstance(obj, dict):
+        return {k: _key_shape(v) for k, v in sorted(obj.items())}
+    return None
 
 
 class TestHaCustomComponent(unittest.TestCase):
-    """Validate manifest, translations, Python syntax, and pure helpers."""
+    """Validate manifest, HACS metadata, translations, Python syntax, and pure helpers."""
+
+    def test_hacs_metadata_license_and_ci(self) -> None:
+        hacs_path = os.path.join(REPO_ROOT, "hacs.json")
+        self.assertTrue(os.path.isfile(hacs_path))
+        with open(hacs_path, "r", encoding="utf-8") as fh:
+            hacs = json.load(fh)
+        self.assertEqual(hacs["name"], "Kindle HA E-Ink Dashboard")
+        self.assertTrue(hacs["homeassistant"])
+        self.assertIs(hacs["render_readme"], True)
+
+        self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, "LICENSE")))
+        self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, ".github", "workflows", "validate.yml")))
 
     def test_manifest_and_translations_json(self) -> None:
         manifest_path = os.path.join(COMP_DIR, "manifest.json")
@@ -25,16 +41,24 @@ class TestHaCustomComponent(unittest.TestCase):
             manifest = json.load(fh)
         self.assertEqual(manifest["domain"], "kindle_ha_dashboard")
         self.assertTrue(manifest["config_flow"])
+        self.assertIn("issue_tracker", manifest)
         self.assertEqual(
             manifest.get("zeroconf"), [{"type": "_kindle-ha._tcp.local."}]
         )
+        keys = list(manifest.keys())
+        self.assertEqual(keys[:2], ["domain", "name"])
+        self.assertEqual(keys[2:], sorted(keys[2:]))
 
+        shapes = []
         for rel in ("strings.json", os.path.join("translations", "en.json"), os.path.join("translations", "de.json")):
             p = os.path.join(COMP_DIR, rel)
             with open(p, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
             self.assertIn("config", data)
             self.assertIn("entity", data)
+            shapes.append(_key_shape(data))
+        self.assertEqual(shapes[0], shapes[1])
+        self.assertEqual(shapes[0], shapes[2])
 
     def test_all_python_files_compile(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
