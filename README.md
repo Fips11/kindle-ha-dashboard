@@ -44,7 +44,7 @@ If auto-detection needs tuning on a specific model, you can override `FBINK_BIN`
 The Kindle display defaults to English (`UI_LANG="en"`) and supports switching between English (`en`) and German (`de`) at runtime:
 
 - In Home Assistant via the `Display language` (`Anzeigesprache`) select entity (`en` / `de`).
-- Inside the in-app `Menu` (`Options -> Language`) or KUAL -> `HA Dashboard` -> `Options` -> `Switch Language (EN/DE)`.
+- Inside the in-app `Menu -> Options -> Language`.
 - Over SSH or terminal:
 
 ```sh
@@ -72,7 +72,7 @@ Linux / macOS:
 ./scripts/install_usb.sh --enable-autostart-flag
 ```
 
-The Kindle drive or mount point is detected automatically (pass `-KindleDrive E:` or `--mount /path` if needed). Eject the Kindle safely afterward and open KUAL -> `HA Dashboard` -> `Start Interactive Dashboard`.
+The Kindle drive or mount point is detected automatically (pass `-KindleDrive E:` or `--mount /path` if needed). Eject the Kindle safely afterward and open KUAL -> `HA Dashboard`.
 
 ### Over SSH
 
@@ -92,7 +92,7 @@ When updating an already configured Kindle, pass `-KeepConfig` (PowerShell) or `
 
 If you installed over USB, you can enable the Upstart autostart service directly on the device:
 
-KUAL -> `HA Dashboard` -> `Options` -> `Install Autostart Service` (runs `/mnt/us/extensions/ha_dashboard/bin/install_autostart.sh install` and remounts `/` read-only immediately afterward).
+Inside the dashboard, open `Menu -> Options -> Install Boot Service` (runs `/mnt/us/extensions/ha_dashboard/bin/install_autostart.sh install` and remounts `/` read-only immediately afterward).
 
 You can also run it remotely via SSH:
 
@@ -123,7 +123,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\deploy_ha_component.ps1 -HaHo
 
 ### 2. Connect the Kindle
 
-1. Start the interactive dashboard on the Kindle (`KUAL -> HA Dashboard -> Start Interactive Dashboard`).
+1. Start the app on the Kindle (`KUAL -> HA Dashboard`).
 2. In Home Assistant, open `Settings -> Devices & services`:
    - On the same subnet, the Kindle appears automatically under `Discovered` via mDNS (`_kindle-ha._tcp.local.`). Click `Configure` to accept it.
    - You can also click `+ Add integration -> Kindle HA E-Ink Dashboard`. The setup dialog scans mDNS for Kindles on your LAN and lists them for selection, with a manual IP option (`port 8099`) for VPN or cross-VLAN setups.
@@ -162,7 +162,7 @@ Once connected, the integration creates one device with 26 entities:
 Besides the interactive touch dashboard (which stays awake via a 60-second `powerd` keepalive for instant touch and Home Assistant control), you can configure a second dashboard for low-power display-only use with `rtcwake` deep sleep:
 
 - Pick the second dashboard in Home Assistant via the `Sleep display dashboard` (`Schlaf-Dashboard`) dropdown and set the wakeup interval with `Sleep display interval` (60 to 86400 s). You can also set `SLEEP_DASHBOARD_PATH`, `SLEEP_INTERVAL_SEC`, `SLEEP_GRACE_SEC` (default `20` s), `SLEEP_FRONTLIGHT_LEVEL` (default `0`), and `AUTOSTART_MODE="sleep"` in `config.sh`.
-- Toggle it from Home Assistant with the `Sleep display mode` (`Schlaf-Modus`) switch, from KUAL via `HA Dashboard -> Start Sleep Display (Low Power)`, or over SSH with `dashboard.sh sleep_start`.
+- Toggle it from Home Assistant with the `Sleep display mode` (`Schlaf-Modus`) switch, from the in-app `Menu -> Sleep Display (Low Power)`, or over SSH with `dashboard.sh sleep_start`.
 - Before every `rtcwake` suspend (both on start and after each wakeup), the Kindle always waits `SLEEP_GRACE_SEC` (default 20 seconds) so you can still access KUAL or SSH without getting locked out.
 - Wakeup pull from Home Assistant: `Sleep display mode`, `Sleep display dashboard`, and `Sleep display interval` stay editable in Home Assistant even while the Kindle is asleep. On its next wakeup cycle, the Kindle reads those settings from Home Assistant, applies any updated dashboard or interval, and automatically switches back to the interactive dashboard if `Sleep display mode` was turned off.
 - Press the power button at any time during `rtcwake` sleep to wake the Kindle early: it detects the manual wakeup, exits Sleep Display mode automatically, and returns straight to the interactive touch dashboard (and Home Assistant syncs the `Sleep display mode` switch back to off).
@@ -173,7 +173,7 @@ You can enable an Android-style 3x3 touch pattern lock (`LOCK_MODE="off"` by def
 
 Set or clear the pattern on the device or via SSH (only a salted SHA-256 hash is stored in `config.sh`):
 
-- On the Kindle in KUAL under `HA Dashboard` -> `Options` -> `Set Lock Pattern (3x3)`, draw the pattern twice to confirm. Use `Remove Lock Pattern` to clear it.
+- On the Kindle under `Menu -> Options -> Set Pattern (3x3)`, draw the pattern twice to confirm (the dashboard restarts automatically afterward). Use `Remove Pattern` in the same menu to clear it.
 - Over SSH or terminal:
 
 ```sh
@@ -191,10 +191,11 @@ Five wrong attempts trigger a 30-second lockout.
 
 ## In-App Menu & Clients
 
-Tap `Menu` in the bottom control bar to open the built-in `HA Dashboard Menu` without closing the app:
+KUAL only shows a single `HA Dashboard` launch entry. All controls and settings live inside the built-in `Menu` button in the bottom control bar:
 
-- Switch to `Sleep Display (Low Power)`, open `Clients & HA Hosts (IPs)`, toggle language (`EN`/`DE`), autostart, bottom control bar, or lock mode, restart the Kindle, or exit completely back to KUAL.
-- While the in-app menu is open, the local HTTP API (`:8099`), mDNS, and 60-second keepalive remain active so Home Assistant can still read telemetry and switch the Kindle straight back to a dashboard view.
+- Main menu: return to the dashboard, start `Sleep Display (Low Power)`, run `Update Sleep Display Once` (renders the second dashboard once without entering deep sleep), open `Clients & HA Hosts (IPs)`, open `Options`, or exit completely back to KUAL.
+- Options submenu: toggle language (`EN`/`DE`), bottom control bar, autostart flag, Upstart boot service (`Install`/`Installed`), 3x3 pattern setup/removal, lock mode (`off`/`control`/`full`), or restart the Kindle.
+- While the in-app menu or Options submenu is open, the local HTTP API (`:8099`), mDNS, and 60-second keepalive remain active so Home Assistant can still read telemetry and switch the Kindle straight back to a dashboard view.
 
 Tap `IPs` in the bottom control bar (or inside `Menu`) to see every IP address that has contacted the Kindle HTTP API (`:8099`) alongside your saved Home Assistant hosts.
 

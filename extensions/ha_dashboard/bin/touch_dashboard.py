@@ -130,6 +130,7 @@ class TouchDashboardApp:
         self.sleep_dashboard_path = str(self.cfg.get("SLEEP_DASHBOARD_PATH", "") or "").strip()
         self._pending_sleep_handoff = False
         self._pending_reboot = False
+        self._pending_pattern_enroll = False
         self.lock_mode = self._normalize_lock_mode(self.cfg.get("LOCK_MODE", "off"))
         try:
             self.lock_timeout_sec = max(15, min(600, int(self.cfg.get("LOCK_TIMEOUT_SEC", "60") or 60)))
@@ -144,6 +145,7 @@ class TouchDashboardApp:
         self.lock_feedback_msg = ""
         self.clients_screen_active = False
         self.menu_screen_active = False
+        self.menu_submenu = "main"
         self.profiles_path = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "ha_profiles.json")
         self.ip_filter_mode = self._normalize_ip_filter_mode(self.cfg.get("IP_FILTER_MODE", "blacklist"))
         self.allowed_ips = common.parse_ip_list(self.cfg.get("ALLOWED_IPS", ""))
@@ -444,6 +446,7 @@ class TouchDashboardApp:
         self.view_idx = 0
         self.clients_screen_active = False
         self.menu_screen_active = False
+        self.menu_submenu = "main"
         self.load_data(force_config=True, force_history=True)
         if target_token:
             self.last_action = i18n.t(self.ui_lang, "clients_switched_ha", host=target_url)
@@ -528,7 +531,7 @@ class TouchDashboardApp:
             return True
         return False
 
-    def render_sleep_display(self, out_path: str = SLEEP_OUT_PNG) -> int:
+    def render_sleep_display(self, out_path: str = SLEEP_OUT_PNG, check_ha_wakeup: bool = True) -> int:
         """Fetch and render the 2nd (Sleep Display) dashboard full-screen without controls.
 
         Returns 0 on success, EXIT_SWITCH_TO_INTERACTIVE (10) if HA requested interactive mode,
@@ -542,7 +545,7 @@ class TouchDashboardApp:
                 self.states = ha_client.fetch_states(base_url, token)
                 self.ha_sync_str = time.strftime("%H:%M:%S")
                 states_fetched = True
-                if self._sync_sleep_settings_from_ha(self.states):
+                if check_ha_wakeup and self._sync_sleep_settings_from_ha(self.states):
                     return EXIT_SWITCH_TO_INTERACTIVE
                 break
             except Exception as exc:
@@ -568,7 +571,7 @@ class TouchDashboardApp:
             dash_path=target_dash,
             cache_path=SLEEP_LOVELACE_CACHE,
         )
-        if not states_fetched and self.states:
+        if check_ha_wakeup and not states_fetched and self.states:
             if self._sync_sleep_settings_from_ha(self.states):
                 return EXIT_SWITCH_TO_INTERACTIVE
         batt_info = common.read_battery_info()
@@ -638,7 +641,7 @@ class TouchDashboardApp:
                 last_action=self.last_action,
             )
         elif self.menu_screen_active:
-            autostart_path = os.path.join(common.EXT_DIR, "autostart")
+            autostart_path = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "autostart")
             self.hit_boxes = self.renderer.render_menu_screen(
                 out_path=out_path,
                 info={
@@ -646,11 +649,13 @@ class TouchDashboardApp:
                     "dashboard": str(self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard") or "kindle-dashboard"),
                     "ip": self._ip or "-",
                     "autostart": os.path.exists(autostart_path),
+                    "upstart_installed": os.path.exists("/etc/upstart/ha-dashboard.conf"),
                     "show_controls": bool(self.show_controls),
                     "lock_mode": self.lock_mode,
                 },
                 telemetry=telemetry,
                 last_action=self.last_action,
+                submenu=self.menu_submenu,
             )
         else:
             hist_map = self.load_view_history(force=False)
@@ -720,7 +725,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.6.0",
+            "sw_version": "1.7.0",
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,
@@ -989,7 +994,16 @@ class TouchDashboardApp:
             action, _, _payload = hit
             if action == "menu_close":
                 self.menu_screen_active = False
+                self.menu_submenu = "main"
                 self.last_action = i18n.t(self.ui_lang, "ready")
+                return (True, True)
+            if action == "menu_open_options":
+                self.menu_submenu = "options"
+                self.last_action = i18n.t(self.ui_lang, "menu_options_title")
+                return (True, True)
+            if action == "menu_back_main":
+                self.menu_submenu = "main"
+                self.last_action = i18n.t(self.ui_lang, "menu_title")
                 return (True, True)
             if action == "menu_refresh":
                 self.history_cache.clear()
@@ -1001,8 +1015,19 @@ class TouchDashboardApp:
                 self.running = False
                 self.last_action = i18n.t(self.ui_lang, "sleep_starting")
                 return (False, False)
+            if action == "menu_sleep_once":
+                orig_views = list(self.views)
+                orig_idx = self.view_idx
+                self.render_sleep_display(check_ha_wakeup=False)
+                self.views = orig_views
+                self.view_idx = orig_idx
+                self.menu_screen_active = False
+                self.menu_submenu = "main"
+                self.hit_boxes = [("refresh", (0, 0, self.width, self.height), None)]
+                return (False, False)
             if action == "menu_clients":
                 self.menu_screen_active = False
+                self.menu_submenu = "main"
                 self.clients_screen_active = True
                 self.last_action = i18n.t(self.ui_lang, "clients_title")
                 return (True, True)
@@ -1030,6 +1055,41 @@ class TouchDashboardApp:
                     self.last_action = i18n.t(self.ui_lang, "ha_autostart", state=st_lbl)
                 except OSError as exc:
                     self.logger.warning("Failed to toggle autostart flag: %s", exc)
+                return (True, False)
+            if action == "menu_toggle_upstart":
+                installer = os.path.join(common.EXT_DIR, "bin", "install_autostart.sh")
+                subcmd = "uninstall" if os.path.exists("/etc/upstart/ha-dashboard.conf") else "install"
+                try:
+                    rc = subprocess.call(
+                        ["/bin/sh", installer, subcmd],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    if rc == 0:
+                        self.last_action = i18n.t(self.ui_lang, "menu_upstart_done")
+                    else:
+                        self.last_action = f"Boot service {subcmd}: rc={rc}"
+                except Exception as exc:
+                    self.logger.warning("Failed to %s upstart service: %s", subcmd, exc)
+                    self.last_action = f"Error: {exc}"
+                return (True, False)
+            if action == "menu_enroll_pattern":
+                self._pending_pattern_enroll = True
+                self.running = False
+                self.last_action = i18n.t(self.ui_lang, "menu_set_pattern")
+                return (False, False)
+            if action == "menu_clear_pattern":
+                self.lock_hash = ""
+                self.lock_mode = "off"
+                self.lock_screen_active = False
+                self.pending_gesture = None
+                self.cfg["LOCK_PATTERN_HASH"] = ""
+                self.cfg["LOCK_MODE"] = "off"
+                try:
+                    common.update_config_values({"LOCK_PATTERN_HASH": "", "LOCK_MODE": "off"}, self.cfg_path)
+                except Exception as exc:
+                    self.logger.warning("Failed to clear pattern: %s", exc)
+                self.last_action = i18n.t(self.ui_lang, "menu_pattern_cleared")
                 return (True, False)
             if action == "menu_toggle_controls":
                 self.show_controls = not self.show_controls
@@ -1161,6 +1221,7 @@ class TouchDashboardApp:
 
         if action == "menu":
             self.menu_screen_active = True
+            self.menu_submenu = "main"
             self.last_action = i18n.t(self.ui_lang, "menu_title")
             return (True, True)
 
@@ -1526,7 +1587,7 @@ class TouchDashboardApp:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            if not self._pending_sleep_handoff and not self._pending_reboot:
+            if not self._pending_sleep_handoff and not self._pending_reboot and not self._pending_pattern_enroll:
                 rc_kual = 1
                 if os.path.exists("/opt/amazon/ebook/booklet/KUALBooklet.jar"):
                     rc_kual = subprocess.call(
@@ -1834,6 +1895,21 @@ class TouchDashboardApp:
                     self.logger.info("Triggered system reboot (%s)", reboot_bin)
                 except Exception as exc:
                     self.logger.warning("Failed to trigger reboot: %s", exc)
+            elif self._pending_pattern_enroll:
+                dash_sh = os.path.join(common.EXT_DIR, "bin", "dashboard.sh")
+                try:
+                    enroll_env = dict(os.environ, RESTART_AFTER_ENROLL="1")
+                    subprocess.Popen(
+                        ["/bin/sh", dash_sh, "set_pattern"],
+                        env=enroll_env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    self.logger.info("Handed off to 3x3 pattern enrollment (will restart dashboard)")
+                except Exception as exc:
+                    self.logger.warning("Failed to start pattern enrollment: %s", exc)
             elif self._pending_sleep_handoff:
                 dash_sh = os.path.join(common.EXT_DIR, "bin", "dashboard.sh")
                 try:

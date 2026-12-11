@@ -930,12 +930,14 @@ class EinkDashboardRenderer:
         info: Dict[str, Any],
         telemetry: Dict[str, Any],
         last_action: str = "",
+        submenu: str = "main",
     ) -> List[HitBox]:
-        """Render the in-app HA Dashboard menu (keeps HTTP API :8099 & HA online)."""
+        """Render the in-app HA Dashboard menu or Options submenu (keeps :8099 online)."""
         img = Image.new("L", (self.width, self.height), 255)
         draw = ImageDraw.Draw(img)
         hit_boxes: List[HitBox] = []
 
+        is_options = submenu == "options"
         batt_word = i18n.t(self.lang, "battery_short")
         fl_max = telemetry.get("fl_max", 24)
         bw1 = self._s(1)
@@ -947,7 +949,7 @@ class EinkDashboardRenderer:
         hdr_h = self._sy(72)
         pad_x = self._sx(18)
         draw.rectangle([0, 0, self.width, hdr_h], fill=0)
-        title_txt = i18n.t(self.lang, "menu_title")
+        title_txt = i18n.t(self.lang, "menu_options_title" if is_options else "menu_title")
         draw.text((pad_x, self._sy(12)), truncate_px(draw, title_txt, self.f_h1, self._sx(440)), font=self.f_h1, fill=255)
         draw.text(
             (pad_x, self._sy(44)),
@@ -979,94 +981,121 @@ class EinkDashboardRenderer:
             fill=20,
         )
 
-        # 3. Primary "Back to Dashboard" button
-        py0, py1 = self._sy(140), self._sy(214)
-        draw.rectangle([margin_outer, py0, self.width - margin_outer, py1], fill=0, outline=0, width=bw2)
-        back_lbl = i18n.t(self.lang, "menu_back_dash")
-        back_fit = truncate_px(draw, back_lbl, self.f_h1, self.width - 2 * margin_outer - self._sx(24))
-        blw = draw.textlength(back_fit, font=self.f_h1)
-        draw.text(((self.width - blw) / 2, py0 + self._sy(22)), back_fit, font=self.f_h1, fill=255)
-        hit_boxes.append(("menu_close", (margin_outer, py0, self.width - margin_outer, py1), None))
-
-        # 4. Main actions row (Sleep Display + Clients/IPs)
         gap_x = self._sx(14)
         col_w = (self.width - 2 * margin_outer - gap_x) // 2
-        row_h = self._sy(92)
-        my0, my1 = self._sy(228), self._sy(228) + row_h
-        for col, (bid, blbl) in enumerate(
-            [
-                ("menu_sleep", i18n.t(self.lang, "menu_sleep")),
-                ("menu_clients", i18n.t(self.lang, "menu_clients")),
+
+        if not is_options:
+            # 3. Primary "Back to Dashboard" button
+            py0, py1 = self._sy(144), self._sy(224)
+            draw.rectangle([margin_outer, py0, self.width - margin_outer, py1], fill=0, outline=0, width=bw2)
+            back_lbl = i18n.t(self.lang, "menu_back_dash")
+            back_fit = truncate_px(draw, back_lbl, self.f_h1, self.width - 2 * margin_outer - self._sx(24))
+            blw = draw.textlength(back_fit, font=self.f_h1)
+            draw.text(((self.width - blw) / 2, py0 + self._sy(24)), back_fit, font=self.f_h1, fill=255)
+            hit_boxes.append(("menu_close", (margin_outer, py0, self.width - margin_outer, py1), None))
+
+            # 4. Main actions 2x2 grid
+            main_items = [
+                ("menu_sleep", i18n.t(self.lang, "menu_sleep"), 255),
+                ("menu_sleep_once", i18n.t(self.lang, "menu_sleep_once"), 255),
+                ("menu_clients", i18n.t(self.lang, "menu_clients"), 255),
+                ("menu_open_options", i18n.t(self.lang, "menu_options_btn"), 244),
             ]
-        ):
-            bx0 = margin_outer + col * (col_w + gap_x)
-            bx1 = self.width - margin_outer if col == 1 else bx0 + col_w
-            draw.rectangle([bx0, my0, bx1, my1], fill=255, outline=0, width=bw2)
-            lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(18))
-            lw = draw.textlength(lbl_fit, font=self.f_ctrl)
-            draw.text((bx0 + (bx1 - bx0 - lw) / 2, my0 + self._sy(34)), lbl_fit, font=self.f_ctrl, fill=0)
-            hit_boxes.append((bid, (bx0, my0, bx1, my1), None))
+            my = self._sy(248)
+            row_h = self._sy(114)
+            row_gap = self._sy(18)
+            for idx_m, (bid, blbl, bg) in enumerate(main_items):
+                row = idx_m // 2
+                col = idx_m % 2
+                bx0 = margin_outer + col * (col_w + gap_x)
+                bx1 = self.width - margin_outer if col == 1 else bx0 + col_w
+                by0_m = my + row * (row_h + row_gap)
+                by1_m = by0_m + row_h
+                draw.rectangle([bx0, by0_m, bx1, by1_m], fill=bg, outline=0, width=bw2)
+                lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(18))
+                lw = draw.textlength(lbl_fit, font=self.f_ctrl)
+                draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0_m + self._sy(44)), lbl_fit, font=self.f_ctrl, fill=0)
+                hit_boxes.append((bid, (bx0, by0_m, bx1, by1_m), None))
 
-        # 5. Options section header
-        opt_hdr_y = self._sy(344)
-        draw.text((margin_c, opt_hdr_y), i18n.t(self.lang, "menu_options_hdr"), font=self.f_sec, fill=30)
-        draw.line(
-            [(margin_c, opt_hdr_y + self._sy(26)), (self.width - margin_c, opt_hdr_y + self._sy(26))],
-            fill=150,
-            width=1,
-        )
+            # 5. Full-width Exit App (KUAL) button
+            ey0, ey1 = self._sy(520), self._sy(604)
+            draw.rectangle([margin_outer, ey0, self.width - margin_outer, ey1], fill=232, outline=0, width=bw2)
+            exit_lbl = i18n.t(self.lang, "menu_exit_kual")
+            exit_fit = truncate_px(draw, exit_lbl, self.f_ctrl, self.width - 2 * margin_outer - self._sx(24))
+            elw = draw.textlength(exit_fit, font=self.f_ctrl)
+            draw.text(((self.width - elw) / 2, ey0 + self._sy(30)), exit_fit, font=self.f_ctrl, fill=0)
+            hit_boxes.append(("menu_exit", (margin_outer, ey0, self.width - margin_outer, ey1), None))
 
-        # 6. Options 2x3 grid
-        on_txt = i18n.t(self.lang, "badge_on")
-        off_txt = i18n.t(self.lang, "badge_off")
-        opt_items = [
-            ("menu_toggle_lang", i18n.t(self.lang, "menu_lang", lang=self.lang.upper()), 255),
-            ("menu_toggle_autostart", i18n.t(self.lang, "menu_autostart", state=on_txt if info.get("autostart") else off_txt), 255),
-            ("menu_toggle_controls", i18n.t(self.lang, "menu_controls", state=on_txt if info.get("show_controls", True) else off_txt), 255),
-            ("menu_cycle_lock", i18n.t(self.lang, "menu_lock", mode=info.get("lock_mode") or "off"), 255),
-            ("menu_reboot", i18n.t(self.lang, "menu_reboot"), 244),
-            ("menu_exit", i18n.t(self.lang, "menu_exit_kual"), 232),
-        ]
-        oy = self._sy(382)
-        opt_h = self._sy(92)
-        opt_gap = self._sy(14)
-        for idx_o, (bid, blbl, bg) in enumerate(opt_items):
-            row = idx_o // 2
-            col = idx_o % 2
-            bx0 = margin_outer + col * (col_w + gap_x)
-            bx1 = self.width - margin_outer if col == 1 else bx0 + col_w
-            by0_o = oy + row * (opt_h + opt_gap)
-            by1_o = by0_o + opt_h
-            draw.rectangle([bx0, by0_o, bx1, by1_o], fill=bg, outline=0, width=bw2)
-            lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(18))
-            lw = draw.textlength(lbl_fit, font=self.f_ctrl)
-            draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0_o + self._sy(34)), lbl_fit, font=self.f_ctrl, fill=0)
-            hit_boxes.append((bid, (bx0, by0_o, bx1, by1_o), None))
+            ay0, ay1 = self._sy(636), self._sy(688)
+            bottom_buttons = [
+                ("menu_refresh", i18n.t(self.lang, "btn_refresh"), 255),
+                ("menu_close", i18n.t(self.lang, "btn_back"), 232),
+            ]
+        else:
+            # Options submenu: 2x4 grid of less frequently used settings & system tools
+            on_txt = i18n.t(self.lang, "badge_on")
+            off_txt = i18n.t(self.lang, "badge_off")
+            upstart_lbl = i18n.t(
+                self.lang, "menu_upstart_on" if info.get("upstart_installed") else "menu_upstart_off"
+            )
+            opt_items = [
+                ("menu_toggle_lang", i18n.t(self.lang, "menu_lang", lang=self.lang.upper()), 255),
+                (
+                    "menu_toggle_controls",
+                    i18n.t(self.lang, "menu_controls", state=on_txt if info.get("show_controls", True) else off_txt),
+                    255,
+                ),
+                (
+                    "menu_toggle_autostart",
+                    i18n.t(self.lang, "menu_autostart", state=on_txt if info.get("autostart") else off_txt),
+                    255,
+                ),
+                ("menu_toggle_upstart", upstart_lbl, 255),
+                ("menu_enroll_pattern", i18n.t(self.lang, "menu_set_pattern"), 255),
+                ("menu_clear_pattern", i18n.t(self.lang, "menu_clear_pattern"), 255),
+                ("menu_cycle_lock", i18n.t(self.lang, "menu_lock", mode=info.get("lock_mode") or "off"), 255),
+                ("menu_reboot", i18n.t(self.lang, "menu_reboot"), 240),
+            ]
+            oy = self._sy(146)
+            opt_h = self._sy(112)
+            opt_gap = self._sy(16)
+            for idx_o, (bid, blbl, bg) in enumerate(opt_items):
+                row = idx_o // 2
+                col = idx_o % 2
+                bx0 = margin_outer + col * (col_w + gap_x)
+                bx1 = self.width - margin_outer if col == 1 else bx0 + col_w
+                by0_o = oy + row * (opt_h + opt_gap)
+                by1_o = by0_o + opt_h
+                draw.rectangle([bx0, by0_o, bx1, by1_o], fill=bg, outline=0, width=bw2)
+                lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(18))
+                lw = draw.textlength(lbl_fit, font=self.f_ctrl)
+                draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0_o + self._sy(43)), lbl_fit, font=self.f_ctrl, fill=0)
+                hit_boxes.append((bid, (bx0, by0_o, bx1, by1_o), None))
 
-        # 7. Online API indicator
-        ay0, ay1 = self._sy(716), self._sy(764)
+            ay0, ay1 = self._sy(672), self._sy(724)
+            bottom_buttons = [
+                ("menu_back_main", i18n.t(self.lang, "menu_back_main"), 255),
+                ("menu_close", i18n.t(self.lang, "btn_back"), 232),
+            ]
+
+        # Online API indicator
         draw.rectangle([margin_outer, ay0, self.width - margin_outer, ay1], fill=248, outline=160, width=bw1)
         api_lbl = i18n.t(self.lang, "menu_api_online")
         api_fit = truncate_px(draw, api_lbl, self.f_small, self.width - 2 * margin_outer - self._sx(20))
         alw = draw.textlength(api_fit, font=self.f_small)
-        draw.text(((self.width - alw) / 2, ay0 + self._sy(15)), api_fit, font=self.f_small, fill=55)
+        draw.text(((self.width - alw) / 2, ay0 + self._sy(16)), api_fit, font=self.f_small, fill=55)
 
-        # 8. Status Toast
+        # Status Toast
         toast_line_y = self._sy(892)
         toast_txt_y = self._sy(897)
         draw.line([(margin_outer, toast_line_y), (self.width - margin_outer, toast_line_y)], fill=130, width=1)
         draw.text((margin_c, toast_txt_y), truncate_px(draw, last_action, self.f_small, self.width - 2 * margin_c), font=self.f_small, fill=40)
 
-        # 9. Bottom Bar
+        # Bottom Bar
         by0, by1 = self._sy(924), self._sy(1008)
         gap_b = self._sx(10)
         half_w = (self.width - 2 * margin_outer - gap_b) // 2
-        for idx_b, (bid, blbl, bg) in enumerate(
-            [
-                ("menu_refresh", i18n.t(self.lang, "btn_refresh"), 255),
-                ("menu_close", i18n.t(self.lang, "btn_back"), 232),
-            ]
-        ):
+        for idx_b, (bid, blbl, bg) in enumerate(bottom_buttons):
             bx0 = margin_outer + idx_b * (half_w + gap_b)
             bx1 = self.width - margin_outer if idx_b == 1 else bx0 + half_w
             draw.rectangle([bx0, by0, bx1, by1], fill=bg, outline=0, width=bw2)

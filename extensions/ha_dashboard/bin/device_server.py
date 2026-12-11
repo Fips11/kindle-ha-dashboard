@@ -191,7 +191,7 @@ class MdnsAnnouncer:
         device_id: str,
         mac: str,
         model: str = "Kindle Paperwhite 2",
-        sw_version: str = "1.6.0",
+        sw_version: str = "1.7.0",
     ) -> None:
         self.ip = ip
         self.port = int(port)

@@ -598,7 +598,7 @@ case "${1:-status}" in
         /bin/sh "${EXT_DIR}/bin/install_autostart.sh" uninstall
         ;;
     set_pattern)
-        was_touch=0
+        was_touch="${RESTART_AFTER_ENROLL:-0}"
         if is_touch_running; then
             was_touch=1
             stop_pidfile "$TOUCH_PID_FILE" "Touch dashboard" "touch_dashboard.py" || true

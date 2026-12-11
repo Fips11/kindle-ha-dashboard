@@ -1002,29 +1002,93 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             self.assertTrue(app._pending_reboot)
             self.assertFalse(app.running)
 
-            # Verify in-app HA Dashboard Menu screen rendering and actions (HA API stays online)
+            # Verify in-app HA Dashboard Menu (main + options submenu) rendering and actions
             app.running = True
             app._pending_reboot = False
             app._pending_sleep_handoff = False
+            app._pending_pattern_enroll = False
+            menu_info = {
+                "ha_url": "http://192.0.2.88:8123",
+                "dashboard": "pushed-dash",
+                "ip": "192.0.2.5",
+                "autostart": True,
+                "upstart_installed": False,
+                "show_controls": True,
+                "lock_mode": "off",
+            }
             for mw, mh in ((600, 800), (758, 1024)):
                 m_rend = eink_renderer.EinkDashboardRenderer(width=mw, height=mh, lang="de")
-                m_out = os.path.join(tmp, f"menu_{mw}x{mh}.png")
+                m_out = os.path.join(tmp, f"menu_main_{mw}x{mh}.png")
                 m_hits = m_rend.render_menu_screen(
                     out_path=m_out,
-                    info={"ha_url": "http://192.0.2.88:8123", "dashboard": "pushed-dash", "ip": "192.0.2.5", "autostart": True, "show_controls": True, "lock_mode": "off"},
+                    info=menu_info,
                     telemetry={"batt": "80%", "fl": 10},
                     last_action="OK",
+                    submenu="main",
                 )
                 with Image.open(m_out) as im:
                     self.assertEqual(im.size, (mw, mh))
                     self.assertEqual(im.mode, "L")
                 mkinds = {k for k, _r, _p in m_hits}
-                self.assertTrue({"menu_close", "menu_sleep", "menu_clients", "menu_toggle_lang", "menu_toggle_autostart", "menu_reboot", "menu_exit"}.issubset(mkinds))
+                self.assertTrue(
+                    {"menu_close", "menu_sleep", "menu_sleep_once", "menu_clients", "menu_open_options", "menu_exit", "menu_refresh"}.issubset(mkinds)
+                )
+
+                o_out = os.path.join(tmp, f"menu_opts_{mw}x{mh}.png")
+                o_hits = m_rend.render_menu_screen(
+                    out_path=o_out,
+                    info=menu_info,
+                    telemetry={"batt": "80%", "fl": 10},
+                    last_action="OK",
+                    submenu="options",
+                )
+                with Image.open(o_out) as im:
+                    self.assertEqual(im.size, (mw, mh))
+                    self.assertEqual(im.mode, "L")
+                okinds = {k for k, _r, _p in o_hits}
+                self.assertTrue(
+                    {
+                        "menu_toggle_lang",
+                        "menu_toggle_controls",
+                        "menu_toggle_autostart",
+                        "menu_toggle_upstart",
+                        "menu_enroll_pattern",
+                        "menu_clear_pattern",
+                        "menu_cycle_lock",
+                        "menu_reboot",
+                        "menu_back_main",
+                        "menu_close",
+                    }.issubset(okinds)
+                )
 
             app.hit_boxes = [("menu", (600, 924, 742, 1008), None)]
             redraw_m, flash_m = app.handle_gesture(650, 960, 650, 960)
             self.assertEqual((redraw_m, flash_m), (True, True))
             self.assertTrue(app.menu_screen_active)
+            self.assertEqual(app.menu_submenu, "main")
+
+            # Navigate into Options submenu, clear pattern, navigate back to main, then test pattern enrollment handoff
+            app.hit_boxes = [("menu_open_options", (100, 100, 300, 200), None)]
+            self.assertEqual(app.handle_gesture(150, 150, 150, 150), (True, True))
+            self.assertEqual(app.menu_submenu, "options")
+
+            app.lock_hash = "dummyhash"
+            app.lock_mode = "control"
+            app.hit_boxes = [("menu_clear_pattern", (100, 100, 300, 200), None)]
+            self.assertEqual(app.handle_gesture(150, 150, 150, 150), (True, False))
+            self.assertEqual(app.lock_hash, "")
+            self.assertEqual(app.lock_mode, "off")
+
+            app.hit_boxes = [("menu_back_main", (100, 100, 300, 200), None)]
+            self.assertEqual(app.handle_gesture(150, 150, 150, 150), (True, True))
+            self.assertEqual(app.menu_submenu, "main")
+
+            app.hit_boxes = [("menu_enroll_pattern", (100, 100, 300, 200), None)]
+            self.assertEqual(app.handle_gesture(150, 150, 150, 150), (False, False))
+            self.assertTrue(app._pending_pattern_enroll)
+            self.assertFalse(app.running)
+            app.running = True
+            app._pending_pattern_enroll = False
 
             # HA set_view command while in menu returns directly to live dashboard
             app.views = [{"title": "Overview", "cards": []}]
