@@ -19,7 +19,11 @@ async def async_setup_entry(
     """Set up Kindle number configuration entities."""
     coordinator = entry.runtime_data
     async_add_entities(
-        [KindleRefreshIntervalNumber(coordinator), KindleLockTimeoutNumber(coordinator)]
+        [
+            KindleRefreshIntervalNumber(coordinator),
+            KindleSleepIntervalNumber(coordinator),
+            KindleLockTimeoutNumber(coordinator),
+        ]
     )
 
 
@@ -49,6 +53,35 @@ class KindleRefreshIntervalNumber(KindleEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         await self.coordinator.async_send_control(
             {"action": "set_config", "refresh_interval_sec": int(value)}
+        )
+
+
+class KindleSleepIntervalNumber(KindleEntity, NumberEntity):
+    """Configures rtcwake sleep interval in seconds for Sleep Display mode."""
+
+    _attr_translation_key = "sleep_interval"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = 60.0
+    _attr_native_max_value = 86400.0
+    _attr_native_step = 60.0
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_mode = NumberMode.BOX
+    _attr_icon = "mdi:timer-sand"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "sleep_interval")
+
+    @property
+    def native_value(self) -> float | None:
+        val = (self.coordinator.data or {}).get("sleep_interval_sec")
+        try:
+            return float(val) if val is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.coordinator.async_send_control(
+            {"action": "set_config", "sleep_interval_sec": int(value)}
         )
 
 

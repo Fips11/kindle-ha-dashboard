@@ -25,6 +25,7 @@ async def async_setup_entry(
         [
             KindleViewSelect(coordinator),
             KindleDashboardSelect(coordinator),
+            KindleSleepDashboardSelect(coordinator),
             KindleLockModeSelect(coordinator),
             KindleLanguageSelect(coordinator),
         ]
@@ -84,6 +85,37 @@ class KindleDashboardSelect(KindleEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.async_send_control(
             {"action": "set_config", "ha_dashboard_path": option}
+        )
+
+
+class KindleSleepDashboardSelect(KindleEntity, SelectEntity):
+    """Select the 2nd Home Assistant dashboard rendered in low-power Sleep Display mode."""
+
+    _attr_translation_key = "sleep_dashboard_select"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:weather-night"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "sleep_dashboard_select")
+
+    @property
+    def options(self) -> list[str]:
+        opts = [path for path, _label in get_ha_dashboards(self.hass)]
+        cur = str((self.coordinator.data or {}).get("sleep_dashboard_path") or "").strip()
+        if cur and cur not in opts:
+            opts.append(cur)
+        return opts or ["lovelace"]
+
+    @property
+    def current_option(self) -> str | None:
+        cur = str((self.coordinator.data or {}).get("sleep_dashboard_path") or "").strip()
+        if cur:
+            return cur
+        return self.options[0] if self.options else None
+
+    async def async_select_option(self, option: str) -> None:
+        await self.coordinator.async_send_control(
+            {"action": "set_config", "sleep_dashboard_path": option}
         )
 
 

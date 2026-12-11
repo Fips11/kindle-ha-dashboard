@@ -854,7 +854,15 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
 
             app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
             app.views = [{"title": "Overview", "cards": []}]
-            app.load_data = lambda force_config=False, force_history=False: None  # type: ignore[method-assign]
+            def _noop_load_data(
+                force_config: bool = False,
+                force_history: bool = False,
+                dash_path: str | None = None,
+                cache_path: str = "",
+            ) -> None:
+                return None
+
+            app.load_data = _noop_load_data  # type: ignore[method-assign]
 
             # Primary HA should have been auto-seeded into ha_profiles.json
             saved_profiles = common.load_ha_profiles(profiles_path)
@@ -954,6 +962,35 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             self.assertEqual(box_act["status"]["ha_url"], "http://192.0.2.88:8123")
             self.assertNotIn("tok_pushed", json.dumps(box_act["status"]))
             self.assertEqual(common.parse_config(cfg_path)["HA_TOKEN"], "tok_pushed_v2")
+
+            # Configure 2nd dashboard (Sleep Display) + sleep interval + start_sleep_display action
+            done_slp = threading.Event()
+            box_slp: dict = {}
+            app._cmd_queue.put(
+                (
+                    {
+                        "action": "set_config",
+                        "sleep_dashboard_path": "sleep-wall",
+                        "sleep_interval_sec": 600,
+                    },
+                    done_slp,
+                    box_slp,
+                )
+            )
+            app._process_pending_commands()
+            self.assertTrue(done_slp.is_set() and box_slp.get("ok"))
+            self.assertEqual(app.sleep_dashboard_path, "sleep-wall")
+            self.assertEqual(box_slp["status"]["sleep_dashboard_path"], "sleep-wall")
+            self.assertEqual(box_slp["status"]["sleep_interval_sec"], 600)
+            self.assertEqual(common.parse_config(cfg_path)["SLEEP_DASHBOARD_PATH"], "sleep-wall")
+
+            done_go = threading.Event()
+            box_go: dict = {}
+            app._cmd_queue.put(({"action": "start_sleep_display"}, done_go, box_go))
+            app._process_pending_commands()
+            self.assertTrue(done_go.is_set() and box_go.get("ok"))
+            self.assertTrue(app._pending_sleep_handoff)
+            self.assertFalse(app.running)
 
             for hnd in list(app.logger.handlers):
                 hnd.close()

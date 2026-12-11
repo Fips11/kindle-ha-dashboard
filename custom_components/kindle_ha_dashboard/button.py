@@ -40,6 +40,12 @@ BUTTON_DESCRIPTIONS: tuple[KindleButtonDescription, ...] = (
         action="lock_now",
         icon="mdi:lock",
     ),
+    KindleButtonDescription(
+        key="start_sleep_display",
+        translation_key="start_sleep_display",
+        action="start_sleep_display",
+        icon="mdi:sleep",
+    ),
 )
 
 

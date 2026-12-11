@@ -113,6 +113,7 @@
     "select": {
       "active_view_select": { "name": "Ansicht" },
       "dashboard_select": { "name": "Dashboard" },
+      "sleep_dashboard_select": { "name": "Schlaf-Dashboard" },
       "lock_mode": {
         "name": "Sperrmodus",
         "state": {
@@ -131,6 +132,7 @@
     },
     "number": {
       "refresh_interval": { "name": "Aktualisierungsintervall" },
+      "sleep_interval": { "name": "Schlaf-Intervall" },
       "lock_timeout": { "name": "Sperr-Timeout" }
     },
     "switch": {
@@ -139,7 +141,8 @@
     "button": {
       "refresh": { "name": "Jetzt aktualisieren" },
       "full_refresh": { "name": "Full E-Ink Refresh" },
-      "lock_now": { "name": "Jetzt sperren" }
+      "lock_now": { "name": "Jetzt sperren" },
+      "start_sleep_display": { "name": "Schlaf-Anzeige starten" }
     }
   }
 }

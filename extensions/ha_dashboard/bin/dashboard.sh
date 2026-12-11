@@ -13,10 +13,16 @@ WLAN_IFACE=""
 UI_LANG="en"
 HA_URL="http://homeassistant.local:8123"
 HA_PROBE_URL=""
+HA_DASHBOARD_PATH="kindle-dashboard"
+SLEEP_DASHBOARD_PATH=""
 DASHBOARD_URL=""
 AUTH_HEADER=""
 REFRESH_INTERVAL_SEC=300
-SLEEP_MODE="active"
+SLEEP_MODE="rtcwake"
+SLEEP_INTERVAL_SEC=300
+SLEEP_FRONTLIGHT_LEVEL="0"
+SLEEP_RTC_DEVICE="/dev/rtc1"
+AUTOSTART_MODE="interactive"
 FRONTLIGHT_LEVEL=""
 FRONTLIGHT_MAX=24
 FALLBACK_TO_DEMO=1
@@ -28,6 +34,7 @@ LOG_MAX_BYTES=262144
 
 PID_FILE="/tmp/ha_dashboard.pid"
 TOUCH_PID_FILE="/tmp/ha_dashboard_touch.pid"
+SLEEP_PID_FILE="/tmp/ha_dashboard_sleep.pid"
 AUTOSTART_FLAG="${EXT_DIR}/autostart"
 IMG_FILE="/tmp/ha_dashboard.png"
 DEMO_FILE="/tmp/ha_dashboard_demo.png"
@@ -262,6 +269,90 @@ is_touch_running() {
     pid_alive "$TOUCH_PID_FILE" "touch_dashboard.py"
 }
 
+is_sleep_running() {
+    pid_alive "$SLEEP_PID_FILE" "dashboard.sh"
+}
+
+wait_for_wifi() {
+    _ifc="${WLAN_IFACE:-wlan0}"
+    _w=0
+    while [ "$_w" -lt 20 ]; do
+        if ifconfig "$_ifc" 2>/dev/null | grep -q "inet addr:"; then
+            return 0
+        fi
+        sleep 1
+        _w=$((_w + 1))
+    done
+    return 1
+}
+
+detect_rtc_device() {
+    if [ -n "${SLEEP_RTC_DEVICE:-}" ] && [ -e "$SLEEP_RTC_DEVICE" ]; then
+        printf '%s' "$SLEEP_RTC_DEVICE"
+        return 0
+    fi
+    for _rtc in /dev/rtc1 /dev/rtc0; do
+        if [ -e "$_rtc" ]; then
+            printf '%s' "$_rtc"
+            return 0
+        fi
+    done
+    printf '%s' ""
+}
+
+cleanup_sleep_loop() {
+    lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
+    rm -f "$SLEEP_PID_FILE"
+    log_msg "INFO" "Sleep Display stopped (preventScreenSaver=0)"
+}
+
+do_sleep_once() {
+    "$PYTHON" "${EXT_DIR}/bin/touch_dashboard.py" --render-sleep
+}
+
+do_sleep_loop() {
+    trap '' HUP
+    trap 'cleanup_sleep_loop; exit 0' TERM INT EXIT
+    lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+    if [ -n "${SLEEP_FRONTLIGHT_LEVEL:-}" ]; then
+        lipc-set-prop -i com.lab126.powerd flIntensity "$SLEEP_FRONTLIGHT_LEVEL" >/dev/null 2>&1 || true
+    fi
+    _interval="${SLEEP_INTERVAL_SEC:-${REFRESH_INTERVAL_SEC:-300}}"
+    _rtc_dev="$(detect_rtc_device)"
+    log_msg "INFO" "Sleep Display loop started (PID=$$, dashboard=${SLEEP_DASHBOARD_PATH:-$HA_DASHBOARD_PATH}, interval=${_interval}s, mode=${SLEEP_MODE}, rtc=${_rtc_dev:-none})"
+
+    while true; do
+        wait_for_wifi || log_msg "WARN" "Wi-Fi not ready before Sleep Display render"
+        do_sleep_once || log_msg "WARN" "Sleep Display render failed"
+        if [ -n "${SLEEP_FRONTLIGHT_LEVEL:-}" ]; then
+            lipc-set-prop -i com.lab126.powerd flIntensity "$SLEEP_FRONTLIGHT_LEVEL" >/dev/null 2>&1 || true
+        fi
+        if [ "${SLEEP_MODE:-rtcwake}" = "rtcwake" ] && [ -x /usr/sbin/rtcwake ] && [ -n "$_rtc_dev" ]; then
+            sync
+            /usr/sbin/rtcwake -d "$_rtc_dev" -m mem -s "$_interval" >/dev/null 2>&1 || sleep "$_interval"
+        else
+            sleep "$_interval"
+        fi
+    done
+}
+
+do_sleep_start() {
+    stop_pidfile "$TOUCH_PID_FILE" "Interactive dashboard" "touch_dashboard.py" || true
+    stop_pidfile "$PID_FILE" "Legacy static loop" "dashboard.sh" || true
+    if is_sleep_running; then
+        pid="$(cat "$SLEEP_PID_FILE")"
+        log_msg "INFO" "Sleep Display already running (PID=$pid)"
+        banner_msg "Sleep Display running (PID $pid)"
+        return 0
+    fi
+    rm -f "$SLEEP_PID_FILE"
+    /bin/sh "${EXT_DIR}/bin/dashboard.sh" _sleep_loop </dev/null >>"$LOG_FILE" 2>&1 &
+    new_pid=$!
+    printf '%s' "$new_pid" > "$SLEEP_PID_FILE"
+    log_msg "INFO" "Sleep Display started (PID=$new_pid)"
+    return 0
+}
+
 stop_pidfile() {
     _pf="$1"
     _label="$2"
@@ -308,7 +399,8 @@ do_loop() {
 }
 
 do_start() {
-    stop_pidfile "$TOUCH_PID_FILE" "Touch dashboard" "touch_dashboard.py" || true
+    stop_pidfile "$TOUCH_PID_FILE" "Interactive dashboard" "touch_dashboard.py" || true
+    stop_pidfile "$SLEEP_PID_FILE" "Sleep Display" "dashboard.sh" || true
     if is_running; then
         pid="$(cat "$PID_FILE")"
         log_msg "INFO" "Dashboard loop already running (PID=$pid)"
@@ -325,7 +417,8 @@ do_start() {
 
 do_touch() {
     ensure_firewall
-    stop_pidfile "$PID_FILE" "Dashboard loop" "dashboard.sh" || true
+    stop_pidfile "$PID_FILE" "Legacy static loop" "dashboard.sh" || true
+    stop_pidfile "$SLEEP_PID_FILE" "Sleep Display" "dashboard.sh" || true
     if is_touch_running; then
         pid="$(cat "$TOUCH_PID_FILE")"
         log_msg "INFO" "Touch dashboard already running (PID=$pid)"
@@ -342,8 +435,9 @@ do_touch() {
 
 do_stop() {
     stopped_any=0
-    stop_pidfile "$PID_FILE" "Dashboard loop" "dashboard.sh" && stopped_any=1 || true
-    stop_pidfile "$TOUCH_PID_FILE" "Touch dashboard" "touch_dashboard.py" && stopped_any=1 || true
+    stop_pidfile "$PID_FILE" "Legacy static loop" "dashboard.sh" && stopped_any=1 || true
+    stop_pidfile "$SLEEP_PID_FILE" "Sleep Display" "dashboard.sh" && stopped_any=1 || true
+    stop_pidfile "$TOUCH_PID_FILE" "Interactive dashboard" "touch_dashboard.py" && stopped_any=1 || true
     if [ "$stopped_any" -eq 0 ]; then
         log_msg "INFO" "No active dashboard process"
     fi
@@ -385,7 +479,11 @@ do_autostart_boot() {
     done
     sleep 5
     ensure_firewall
-    do_touch
+    if [ "${AUTOSTART_MODE:-interactive}" = "sleep" ]; then
+        do_sleep_start
+    else
+        do_touch
+    fi
 }
 
 do_status() {
@@ -399,28 +497,41 @@ do_status() {
     else
         t_state="STOPPED"
     fi
+    if is_sleep_running; then
+        s_state="RUNNING (PID $(cat "$SLEEP_PID_FILE"))"
+    else
+        s_state="STOPPED"
+    fi
     if [ -f "$AUTOSTART_FLAG" ]; then
-        a_state="ENABLED"
+        a_state="ENABLED (${AUTOSTART_MODE:-interactive})"
     else
         a_state="DISABLED"
     fi
     batt="$(gasgauge-info -c 2>/dev/null || echo '?')"
-    etag="$(cat "$ETAG_FILE" 2>/dev/null || echo '-')"
-    url_info="${DASHBOARD_URL:-<empty / Demo>}"
-    printf 'Loop: %s\nTouch: %s\nAutostart: %s\nLang: %s\nURL: %s\nETag: %s\nBattery: %s\nMode: %s (%ss)\n' \
-        "$state" "$t_state" "$a_state" "${UI_LANG:-en}" "$url_info" "$etag" "$batt" "$SLEEP_MODE" "$REFRESH_INTERVAL_SEC"
+    printf 'Interactive: %s\nSleep Display: %s (dashboard=%s, %s %ss)\nLegacy Loop: %s\nAutostart: %s\nLang: %s\nBattery: %s\n' \
+        "$t_state" "$s_state" "${SLEEP_DASHBOARD_PATH:-$HA_DASHBOARD_PATH}" "$SLEEP_MODE" "${SLEEP_INTERVAL_SEC:-$REFRESH_INTERVAL_SEC}" \
+        "$state" "$a_state" "${UI_LANG:-en}" "$batt"
     if [ -f "$LOG_FILE" ]; then
         echo "--- Recent log lines ---"
         tail -n 3 "$LOG_FILE"
     fi
     if [ "${QUIET_STATUS:-0}" != "1" ]; then
-        banner_msg "Touch: $t_state | Lang: ${UI_LANG:-en}"
+        banner_msg "Touch: $t_state | Sleep: $s_state"
     fi
 }
 
 case "${1:-status}" in
     touch)
         do_touch
+        ;;
+    sleep_start)
+        do_sleep_start
+        ;;
+    sleep_once)
+        do_sleep_once
+        ;;
+    _sleep_loop)
+        do_sleep_loop
         ;;
     autostart_on)
         do_autostart_on
@@ -513,7 +624,7 @@ case "${1:-status}" in
         do_loop
         ;;
     *)
-        echo "Usage: $0 {touch|demo|fetch|start|stop|status|set_pattern|clear_pattern|set_lang|add_ha|autostart_on|autostart_off|autostart_install|autostart_uninstall}" >&2
+        echo "Usage: $0 {touch|sleep_start|sleep_once|demo|fetch|start|stop|status|set_pattern|clear_pattern|set_lang|add_ha|autostart_on|autostart_off|autostart_install|autostart_uninstall}" >&2
         exit 2
         ;;
 esac

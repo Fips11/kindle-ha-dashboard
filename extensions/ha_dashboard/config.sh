@@ -8,9 +8,12 @@ UI_LANG="en"
 SHOW_CONTROLS=1
 
 HA_URL="http://homeassistant.local:8123"
+# Interactive control dashboard (Dashboard 1)
 HA_DASHBOARD_PATH="kindle-dashboard"
+# Low-power Sleep Display dashboard (Dashboard 2; empty = reuse HA_DASHBOARD_PATH)
+SLEEP_DASHBOARD_PATH=""
 
-# Optional URL for the static PNG loop instead of HA sync
+# Optional URL for the legacy static PNG loop instead of HA sync
 DASHBOARD_URL=""
 AUTH_HEADER=""
 
@@ -18,8 +21,13 @@ HA_TOKEN=""
 HA_PROBE_URL="http://homeassistant.local:8123/"
 
 REFRESH_INTERVAL_SEC=300
-# active | rtcwake (static PNG loop only)
-SLEEP_MODE="active"
+# Sleep Display mode settings: rtcwake (deep sleep) | active (stay awake)
+SLEEP_MODE="rtcwake"
+SLEEP_INTERVAL_SEC=300
+SLEEP_FRONTLIGHT_LEVEL="0"
+SLEEP_RTC_DEVICE="/dev/rtc1"
+# Autostart mode on boot: interactive | sleep
+AUTOSTART_MODE="interactive"
 FRONTLIGHT_LEVEL=""
 FALLBACK_TO_DEMO=1
 

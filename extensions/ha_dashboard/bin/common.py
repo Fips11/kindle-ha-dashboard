@@ -30,6 +30,7 @@ LOCK_MODES = ("off", "control", "full")
 LOCK_HASH_RE = re.compile(r"^(|sha256\$[0-9a-f]{16}\$[0-9a-f]{64})$")
 SUPPORTED_LANGS = ("en", "de")
 IP_FILTER_MODES = ("blacklist", "allowlist")
+AUTOSTART_MODES = ("interactive", "sleep")
 
 DEFAULT_CONFIG: Dict[str, str] = {
     "UI_LANG": "en",
@@ -38,9 +39,14 @@ DEFAULT_CONFIG: Dict[str, str] = {
     "HA_PROBE_URL": f"{DEFAULT_HA_URL}/",
     "HA_TOKEN": "",
     "HA_DASHBOARD_PATH": "kindle-dashboard",
+    "SLEEP_DASHBOARD_PATH": "",
     "DASHBOARD_URL": "",
     "REFRESH_INTERVAL_SEC": "300",
-    "SLEEP_MODE": "active",
+    "SLEEP_MODE": "rtcwake",
+    "SLEEP_INTERVAL_SEC": "300",
+    "SLEEP_FRONTLIGHT_LEVEL": "0",
+    "SLEEP_RTC_DEVICE": "/dev/rtc1",
+    "AUTOSTART_MODE": "interactive",
     "API_PORT": "8099",
     "API_TOKEN": "",
     "MDNS_ENABLED": "1",
@@ -325,6 +331,13 @@ def _format_shell_assignment(key: str, val: str, int_keys: set[str]) -> str:
         raise ValueError(f"Invalid control character in config value for {key}")
     if key == "HA_DASHBOARD_PATH":
         val_str = validate_dashboard_path(val_str)
+    elif key == "SLEEP_DASHBOARD_PATH":
+        val_str = validate_dashboard_path(val_str) if val_str.strip() else ""
+    elif key == "AUTOSTART_MODE":
+        clean_am = val_str.strip().lower()
+        if clean_am not in AUTOSTART_MODES:
+            raise ValueError(f"Invalid autostart mode '{val_str}' (allowed: {', '.join(AUTOSTART_MODES)})")
+        val_str = clean_am
     elif key == "LOCK_MODE":
         val_str = validate_lock_mode(val_str)
     elif key == "UI_LANG":
@@ -348,6 +361,7 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
     """Update or append safe POSIX shell entries in config.sh atomically."""
     int_keys = {
         "REFRESH_INTERVAL_SEC",
+        "SLEEP_INTERVAL_SEC",
         "API_PORT",
         "MDNS_ENABLED",
         "LOCK_TIMEOUT_SEC",

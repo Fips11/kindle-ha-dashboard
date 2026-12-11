@@ -5,50 +5,40 @@
 			"priority": 1,
 			"items": [
 				{
-					"name": "Start Touch Dashboard",
+					"name": "Start Interactive Dashboard",
 					"action": "./bin/dashboard.sh",
 					"params": "touch",
 					"priority": 1,
 					"exitmenu": true,
 					"refresh": false,
 					"status": false,
-					"internal": "status Start interactive touch dashboard"
+					"internal": "status Start interactive control dashboard"
 				},
 				{
-					"name": "Show Demo Screen",
+					"name": "Start Sleep Display (Low Power)",
 					"action": "./bin/dashboard.sh",
-					"params": "demo",
+					"params": "sleep_start",
 					"priority": 2,
 					"exitmenu": true,
 					"refresh": false,
 					"status": false,
-					"internal": "status Render demo telemetry screen"
+					"internal": "status Start 2nd dashboard with rtcwake deep sleep"
 				},
 				{
-					"name": "Fetch Dashboard Once",
+					"name": "Update Sleep Display Once",
 					"action": "./bin/dashboard.sh",
-					"params": "fetch",
+					"params": "sleep_once",
 					"priority": 3,
 					"exitmenu": true,
 					"refresh": false,
 					"status": false,
-					"internal": "status Fetch single dashboard PNG"
-				},
-				{
-					"name": "Start Static Loop",
-					"action": "./bin/dashboard.sh",
-					"params": "start",
-					"priority": 4,
-					"exitmenu": true,
-					"refresh": false,
-					"status": false,
-					"internal": "status Start static dashboard loop"
+					"internal": "status Render 2nd display dashboard once"
 				},
 				{
 					"name": "Stop Dashboard",
 					"action": "./bin/dashboard.sh",
 					"params": "stop",
-					"priority": 5,
+					"priority": 4,
 					"exitmenu": false,
 					"refresh": false,
 					"status": false,
@@ -58,11 +48,21 @@
 					"name": "Show Status",
 					"action": "./bin/dashboard.sh",
 					"params": "status",
-					"priority": 6,
+					"priority": 5,
 					"exitmenu": false,
 					"refresh": false,
 					"status": false,
 					"internal": "status Check dashboard status"
+				},
+				{
+					"name": "Show Demo Screen",
+					"action": "./bin/dashboard.sh",
+					"params": "demo",
+					"priority": 6,
+					"exitmenu": true,
+					"refresh": false,
+					"status": false,
+					"internal": "status Render demo telemetry screen"
 				},
 				{
 					"name": "Enable Autostart",

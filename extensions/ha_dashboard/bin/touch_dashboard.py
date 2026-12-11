@@ -37,6 +37,8 @@ WIDTH = eink_renderer.WIDTH
 HEIGHT = eink_renderer.HEIGHT
 PID_FILE = "/tmp/ha_dashboard_touch.pid"
 OUT_PNG = "/tmp/ha_dashboard_touch.png"
+SLEEP_OUT_PNG = "/tmp/ha_dashboard_sleep.png"
+SLEEP_LOVELACE_CACHE = "/tmp/ha_dashboard_sleep_lovelace.json"
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
@@ -123,6 +125,8 @@ class TouchDashboardApp:
         self.paused_ui = False
         self.grabbed_dev: Any = None
         self.show_controls = str(self.cfg.get("SHOW_CONTROLS", "1")).strip() != "0"
+        self.sleep_dashboard_path = str(self.cfg.get("SLEEP_DASHBOARD_PATH", "") or "").strip()
+        self._pending_sleep_handoff = False
         self.lock_mode = self._normalize_lock_mode(self.cfg.get("LOCK_MODE", "off"))
         try:
             self.lock_timeout_sec = max(15, min(600, int(self.cfg.get("LOCK_TIMEOUT_SEC", "60") or 60)))
@@ -177,15 +181,23 @@ class TouchDashboardApp:
             for k, _ in ordered[:excess]:
                 del self.history_cache[k]
 
-    def load_data(self, force_config: bool = False, force_history: bool = False) -> None:
+    def load_data(
+        self,
+        force_config: bool = False,
+        force_history: bool = False,
+        dash_path: Optional[str] = None,
+        cache_path: str = ha_client.LOVELACE_CACHE,
+    ) -> None:
         """Fetch Lovelace views, entity states, and chart history for current view."""
         base_url = self.cfg["HA_URL"]
         token = self.cfg["HA_TOKEN"]
-        dash_path = self.cfg["HA_DASHBOARD_PATH"]
+        target_dash = dash_path if dash_path is not None else self.cfg["HA_DASHBOARD_PATH"]
 
         if force_config or not self.views:
             try:
-                lovelace = ha_client.fetch_lovelace_config(base_url, token, url_path=dash_path)
+                lovelace = ha_client.fetch_lovelace_config(
+                    base_url, token, url_path=target_dash, cache_path=cache_path
+                )
                 views = (lovelace or {}).get("views") or []
                 if views:
                     self.views = views
@@ -433,6 +445,53 @@ class TouchDashboardApp:
         else:
             self.last_action = i18n.t(self.ui_lang, "clients_switched_ha_notoken", host=target_url)
 
+    def render_sleep_display(self, out_path: str = SLEEP_OUT_PNG) -> bool:
+        """Fetch and render the 2nd (Sleep Display) dashboard full-screen without controls."""
+        target_dash = self.sleep_dashboard_path or self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard")
+        self.views = []
+        self.view_idx = 0
+        self.history_cache.clear()
+        self.last_action = i18n.t(self.ui_lang, "sleep_display_toast", dash=target_dash)
+        self.load_data(
+            force_config=True,
+            force_history=True,
+            dash_path=target_dash,
+            cache_path=SLEEP_LOVELACE_CACHE,
+        )
+        batt_info = common.read_battery_info()
+        telemetry = {
+            "batt": f"{batt_info['pct']}%" if batt_info["pct"] is not None else "?",
+            "fl": get_frontlight(),
+            "fl_max": self.frontlight_max,
+        }
+        hist_map = self.load_view_history(force=False)
+        self.renderer.render_view(
+            out_path=out_path,
+            views=self.views,
+            view_idx=0,
+            states=self.states,
+            history_map=hist_map,
+            chart_hours_overrides=self.chart_hours,
+            telemetry=telemetry,
+            last_action=self.last_action,
+            ha_sync_str=self.ha_sync_str,
+            show_controls=False,
+        )
+        cmd = [
+            self.fbink_bin,
+            "-q",
+            "-c",
+            "-f",
+            "-g",
+            f"file={out_path},halign=CENTER,valign=CENTER",
+        ]
+        rc = subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if rc != 0:
+            self.logger.warning("FBInk sleep display exited with rc=%s", rc)
+            return False
+        self.logger.info("Rendered sleep display dashboard '%s' to %s", target_dash, out_path)
+        return True
+
     def render_current(self, out_path: str = OUT_PNG, flash: bool = False) -> None:
         """Render active view (or 3x3 pattern lock / clients screen) to PNG and display via FBInk."""
         batt_info = common.read_battery_info()
@@ -533,7 +592,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.2.2",
+            "sw_version": "1.3.0",
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,
@@ -552,8 +611,10 @@ class TouchDashboardApp:
             "active_view": active_view,
             "views": views_meta,
             "refresh_interval_sec": refresh_sec,
+            "sleep_interval_sec": max(60, int(self.cfg.get("SLEEP_INTERVAL_SEC", str(refresh_sec)) or refresh_sec)),
             "ha_url": self.cfg.get("HA_URL", ""),
             "ha_dashboard_path": self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard"),
+            "sleep_dashboard_path": self.sleep_dashboard_path or self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard"),
             "ha_sync_str": self.ha_sync_str,
             "last_action": self.last_action,
             "lock_configured": bool(self.lock_hash),
@@ -660,6 +721,16 @@ class TouchDashboardApp:
                             reload_dash = True
                         self.cfg["HA_DASHBOARD_PATH"] = dpath
                         updates["HA_DASHBOARD_PATH"] = dpath
+                    if "sleep_dashboard_path" in cmd and cmd["sleep_dashboard_path"] is not None:
+                        raw_sp = str(cmd["sleep_dashboard_path"]).strip()
+                        sp = common.validate_dashboard_path(raw_sp) if raw_sp else ""
+                        self.sleep_dashboard_path = sp
+                        self.cfg["SLEEP_DASHBOARD_PATH"] = sp
+                        updates["SLEEP_DASHBOARD_PATH"] = sp
+                    if "sleep_interval_sec" in cmd and cmd["sleep_interval_sec"] is not None:
+                        siv = max(60, min(86400, int(cmd["sleep_interval_sec"])))
+                        self.cfg["SLEEP_INTERVAL_SEC"] = str(siv)
+                        updates["SLEEP_INTERVAL_SEC"] = str(siv)
                     if "lock_mode" in cmd and cmd["lock_mode"] is not None:
                         lm = common.validate_lock_mode(str(cmd["lock_mode"]))
                         self.lock_mode = lm
@@ -704,6 +775,12 @@ class TouchDashboardApp:
                         self.last_action = i18n.t(self.ui_lang, "lock_not_configured")
                     redraw = True
                     flash = True
+                elif action == "start_sleep_display":
+                    self._pending_sleep_handoff = True
+                    self.running = False
+                    self.last_action = i18n.t(self.ui_lang, "sleep_starting")
+                    redraw = False
+                    flash = False
                 elif action == "upsert_ha_profile":
                     ha_url = common.validate_ha_url(str(cmd.get("ha_url") or ""))
                     ha_token = str(cmd.get("ha_token") or "").strip()
@@ -1480,12 +1557,26 @@ class TouchDashboardApp:
                 fd.close()
             except Exception:
                 pass
+            if self._pending_sleep_handoff:
+                dash_sh = os.path.join(common.EXT_DIR, "bin", "dashboard.sh")
+                try:
+                    subprocess.Popen(
+                        ["/bin/sh", dash_sh, "sleep_start"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    self.logger.info("Handed off to Sleep Display mode")
+                except Exception as exc:
+                    self.logger.warning("Failed to start Sleep Display mode: %s", exc)
             self.logger.info("Touch dashboard exited")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Kindle Interactive HA Touch Dashboard")
     parser.add_argument("--render-only", action="store_true", help="Fetch HA data, render view 0, and exit")
+    parser.add_argument("--render-sleep", action="store_true", help="Render Sleep Display (2nd dashboard, no controls) and exit")
     parser.add_argument("--self-test", action="store_true", help="Run automated HA sync, swipe, and render self-test")
     parser.add_argument("--set-pattern", action="store_true", help="Draw and save a new 3x3 lock pattern on screen")
     parser.add_argument("--set-pattern-seq", default="", help="Set 3x3 pattern non-interactively (e.g. 1-2-3-6-9)")
@@ -1540,6 +1631,9 @@ def main() -> None:
         sys.exit(app.run_pattern_enrollment())
     if args.self_test:
         sys.exit(app.run_self_test())
+    if args.render_sleep:
+        ok = app.render_sleep_display()
+        sys.exit(0 if ok else 1)
     if args.render_only:
         app.load_data(force_config=True, force_history=True)
         app.render_current(flash=True)

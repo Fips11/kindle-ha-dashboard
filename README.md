@@ -72,7 +72,7 @@ Linux / macOS:
 ./scripts/install_usb.sh --enable-autostart-flag
 ```
 
-The Kindle drive or mount point is detected automatically (pass `-KindleDrive E:` or `--mount /path` if needed). Eject the Kindle safely afterward and open KUAL -> `HA Dashboard` -> `Start Touch Dashboard`.
+The Kindle drive or mount point is detected automatically (pass `-KindleDrive E:` or `--mount /path` if needed). Eject the Kindle safely afterward and open KUAL -> `HA Dashboard` -> `Start Interactive Dashboard`.
 
 ### Over SSH
 
@@ -121,7 +121,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\deploy_ha_component.ps1 -HaHo
 
 ### 2. Connect the Kindle
 
-1. Start the touch dashboard on the Kindle (`KUAL -> HA Dashboard -> Start Touch Dashboard`).
+1. Start the interactive dashboard on the Kindle (`KUAL -> HA Dashboard -> Start Interactive Dashboard`).
 2. In Home Assistant, open `Settings -> Devices & services`:
    - On the same subnet, the Kindle appears automatically under `Discovered` via mDNS (`_kindle-ha._tcp.local.`). Click `Configure` to accept it.
    - You can also click `+ Add integration -> Kindle HA E-Ink Dashboard`. The setup dialog scans mDNS for Kindles on your LAN and lists them for selection, with a manual IP option (`port 8099`) for VPN or cross-VLAN setups.
@@ -146,6 +146,15 @@ You can switch dashboards at any time using the `Dashboard` dropdown entity on t
 3. Open the new dashboard and click the edit pencil icon. Every view tab (`+`) becomes a swipeable page and top tab on the Kindle.
 4. Add cards using the supported types: `tile`, `button`, `light`, `entity`, `gauge`, `entities`, `glance`, `heading`, `history-graph`, `statistics-graph`, and `sensor` (`graph: line`). Aim for 4 to 8 tiles or 1 to 2 charts per view so everything fits cleanly without scrolling.
 5. Select the dashboard in Home Assistant (or tap `Refresh` on the Kindle) to load the changes immediately.
+
+## Sleep Display Mode (2nd Dashboard)
+
+Besides the interactive touch dashboard (which stays awake for instant touch and Home Assistant control), you can configure a second dashboard for low-power display-only use with `rtcwake` deep sleep:
+
+- Pick the second dashboard in Home Assistant via the `Sleep display dashboard` (`Schlaf-Dashboard`) dropdown and set the wakeup interval with `Sleep display interval` (60 to 86400 s). You can also set `SLEEP_DASHBOARD_PATH`, `SLEEP_INTERVAL_SEC`, `SLEEP_FRONTLIGHT_LEVEL` (default `0`), and `AUTOSTART_MODE="sleep"` in `config.sh`.
+- Start it from KUAL via `HA Dashboard -> Start Sleep Display (Low Power)`, from Home Assistant via the `Start sleep display` button (useful for night automations), or with `dashboard.sh sleep_start`.
+- On each wakeup cycle, the Kindle reconnects to Wi-Fi, renders the second dashboard full-screen without bottom control buttons, turns the frontlight off (if configured), and enters Suspend-to-RAM via `rtcwake -d /dev/rtc1 -m mem`.
+- Note: while suspended, Wi-Fi and touch are off so Home Assistant cannot reach the Kindle. Press the power button to wake the Kindle and switch back via `KUAL -> HA Dashboard -> Start Interactive Dashboard`.
 
 ## 3x3 Pattern Lock
 
