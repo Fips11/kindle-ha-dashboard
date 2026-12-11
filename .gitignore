@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Logs & runtime state
+*.log
+*.log.*
+*.pid
+*.etag
+
+# Secrets & local overrides
+.env
+*.local.sh
+config.local.sh
+
+# Test / verification artifacts
+verify/
+.pytest_cache/
+
+# Editor / OS
+.vscode/
+Thumbs.db
+Desktop.ini

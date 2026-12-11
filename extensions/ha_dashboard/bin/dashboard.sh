@@ -1,0 +1,391 @@
+#!/bin/sh
+# KUAL Extension "HA Dashboard" — Client-Controller für den Kindle Paperwhite 2
+# Nutzt USBNet-FBInk (-g Bildausgabe), USBNet-curl (ETag/304) und Python 3.9 (Touch/Demo).
+
+EXT_DIR="/mnt/us/extensions/ha_dashboard"
+CFG_FILE="${EXT_DIR}/config.sh"
+FBINK="/mnt/us/usbnet/bin/fbink"
+CURL="/mnt/us/usbnet/bin/curl"
+PYTHON="/usr/bin/python3"
+
+PID_FILE="/tmp/ha_dashboard.pid"
+TOUCH_PID_FILE="/tmp/ha_dashboard_touch.pid"
+AUTOSTART_FLAG="${EXT_DIR}/autostart"
+IMG_FILE="/tmp/ha_dashboard.png"
+DEMO_FILE="/tmp/ha_dashboard_demo.png"
+ETAG_FILE="/tmp/ha_dashboard.etag"
+HDR_FILE="/tmp/ha_dashboard_headers.txt"
+
+# Defaults, werden durch config.sh überschrieben
+HA_URL="http://192.168.178.204"
+HA_PROBE_URL=""
+DASHBOARD_URL=""
+AUTH_HEADER=""
+REFRESH_INTERVAL_SEC=300
+SLEEP_MODE="active"
+FRONTLIGHT_LEVEL=""
+FALLBACK_TO_DEMO=1
+LOG_FILE="/tmp/ha_dashboard.log"
+LOG_MAX_BYTES=262144
+
+if [ -f "$CFG_FILE" ]; then
+    # shellcheck source=/dev/null
+    . "$CFG_FILE"
+fi
+HA_PROBE_URL="${HA_PROBE_URL:-${HA_URL%/}/}"
+
+rotate_log() {
+    [ -f "$LOG_FILE" ] || return 0
+    _sz="$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)"
+    case "$_sz" in
+        ''|*[!0-9]*) _sz=0 ;;
+    esac
+    if [ "$_sz" -ge "${LOG_MAX_BYTES:-262144}" ]; then
+        mv -f "$LOG_FILE" "${LOG_FILE}.1" 2>/dev/null || true
+    fi
+}
+
+log_msg() {
+    rotate_log
+    printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$2" >> "$LOG_FILE" 2>/dev/null
+    printf '[%s] %s\n' "$1" "$2"
+}
+
+banner_msg() {
+    "$FBINK" -q -m -p -y -2 "HA Dashboard: $1" >/dev/null 2>&1 || true
+}
+
+is_valid_png() {
+    [ -f "$1" ] || return 1
+    "$PYTHON" -c 'import sys; d=open(sys.argv[1],"rb").read(8); sys.exit(0 if d==b"\x89PNG\r\n\x1a\n" else 1)' "$1" 2>/dev/null
+}
+
+render_image() {
+    img_path="$1"
+    if ! is_valid_png "$img_path"; then
+        log_msg "ERROR" "Ungültige PNG-Datei: $img_path"
+        return 1
+    fi
+    "$FBINK" -q -c -f -g "file=${img_path},halign=CENTER,valign=CENTER" >/dev/null 2>&1
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        log_msg "ERROR" "FBInk-Ausgabe fehlgeschlagen (rc=$rc)"
+        return "$rc"
+    fi
+    log_msg "INFO" "Bild auf E-Ink dargestellt: $img_path"
+    return 0
+}
+
+do_demo() {
+    out="$("$PYTHON" "${EXT_DIR}/bin/render_demo.py" "$DEMO_FILE" 2>&1)"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        log_msg "ERROR" "Demo-Renderer fehlgeschlagen: $out"
+        banner_msg "Demo-Renderfehler"
+        return "$rc"
+    fi
+    log_msg "INFO" "$out"
+    render_image "$DEMO_FILE"
+}
+
+extract_http_code() {
+    awk 'toupper($1) ~ /^HTTP\// { code=$2 } END { print code }' "$1" 2>/dev/null
+}
+
+extract_etag() {
+    awk 'BEGIN{IGNORECASE=1} /^etag:/ { sub(/^[^:]+:[[:space:]]*/, ""); gsub(/\r/, ""); val=$0 } END { print val }' "$1" 2>/dev/null
+}
+
+do_fetch() {
+    target_url="${DASHBOARD_URL_OVERRIDE:-$DASHBOARD_URL}"
+    if [ -z "$target_url" ]; then
+        log_msg "INFO" "DASHBOARD_URL ist leer"
+        if [ "${FALLBACK_TO_DEMO:-1}" = "1" ]; then
+            do_demo
+            return $?
+        fi
+        banner_msg "DASHBOARD_URL nicht gesetzt"
+        return 1
+    fi
+
+    tmp_img="${IMG_FILE}.tmp"
+    rm -f "$tmp_img" "$HDR_FILE"
+
+    old_etag=""
+    if [ -f "$ETAG_FILE" ]; then
+        old_etag="$(cat "$ETAG_FILE" 2>/dev/null)"
+    fi
+
+    if [ -n "$old_etag" ] && [ -n "$AUTH_HEADER" ]; then
+        "$CURL" -sS -L --connect-timeout 5 --max-time 20 -D "$HDR_FILE" -o "$tmp_img" \
+            -H "If-None-Match: $old_etag" -H "$AUTH_HEADER" "$target_url"
+    elif [ -n "$old_etag" ]; then
+        "$CURL" -sS -L --connect-timeout 5 --max-time 20 -D "$HDR_FILE" -o "$tmp_img" \
+            -H "If-None-Match: $old_etag" "$target_url"
+    elif [ -n "$AUTH_HEADER" ]; then
+        "$CURL" -sS -L --connect-timeout 5 --max-time 20 -D "$HDR_FILE" -o "$tmp_img" \
+            -H "$AUTH_HEADER" "$target_url"
+    else
+        "$CURL" -sS -L --connect-timeout 5 --max-time 20 -D "$HDR_FILE" -o "$tmp_img" \
+            "$target_url"
+    fi
+    curl_rc=$?
+
+    if [ "$curl_rc" -ne 0 ]; then
+        rm -f "$tmp_img"
+        log_msg "WARN" "curl-Fehler (rc=$curl_rc) bei $target_url"
+        if [ "${FALLBACK_TO_DEMO:-1}" = "1" ]; then
+            do_demo
+            return $?
+        fi
+        banner_msg "Abruffehler (curl $curl_rc)"
+        return "$curl_rc"
+    fi
+
+    http_code="$(extract_http_code "$HDR_FILE")"
+    if [ "$http_code" = "304" ]; then
+        rm -f "$tmp_img"
+        log_msg "INFO" "HTTP 304 Not Modified — Redraw übersprungen"
+        return 0
+    fi
+
+    if [ "$http_code" != "200" ]; then
+        rm -f "$tmp_img"
+        log_msg "WARN" "Unerwarteter HTTP-Status $http_code von $target_url"
+        if [ "${FALLBACK_TO_DEMO:-1}" = "1" ]; then
+            do_demo
+            return $?
+        fi
+        banner_msg "HTTP-Fehler $http_code"
+        return 1
+    fi
+
+    if ! is_valid_png "$tmp_img"; then
+        rm -f "$tmp_img"
+        log_msg "ERROR" "Antwort von $target_url ist kein gültiges PNG"
+        return 1
+    fi
+
+    mv -f "$tmp_img" "$IMG_FILE"
+    new_etag="$(extract_etag "$HDR_FILE")"
+    if [ -n "$new_etag" ]; then
+        printf '%s' "$new_etag" > "$ETAG_FILE"
+        log_msg "INFO" "HTTP 200 OK — ETag gespeichert: $new_etag"
+    else
+        rm -f "$ETAG_FILE"
+        log_msg "INFO" "HTTP 200 OK — ohne ETag"
+    fi
+
+    render_image "$IMG_FILE"
+}
+
+pid_alive() {
+    _pf="$1"
+    _match="${2:-}"
+    [ -f "$_pf" ] || return 1
+    _p="$(cat "$_pf" 2>/dev/null)"
+    [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null || return 1
+    if [ -n "$_match" ] && [ -r "/proc/${_p}/cmdline" ]; then
+        tr '\0' ' ' < "/proc/${_p}/cmdline" 2>/dev/null | grep -q "$_match"
+        return $?
+    fi
+    return 0
+}
+
+is_running() {
+    pid_alive "$PID_FILE" "dashboard.sh"
+}
+
+is_touch_running() {
+    pid_alive "$TOUCH_PID_FILE" "touch_dashboard.py"
+}
+
+stop_pidfile() {
+    _pf="$1"
+    _label="$2"
+    _match="${3:-}"
+    if pid_alive "$_pf" "$_match"; then
+        _pid="$(cat "$_pf")"
+        kill "$_pid" 2>/dev/null || true
+        sleep 1
+        if kill -0 "$_pid" 2>/dev/null; then
+            kill -9 "$_pid" 2>/dev/null || true
+        fi
+        log_msg "INFO" "$_label gestoppt (PID=$_pid)"
+        rm -f "$_pf"
+        return 0
+    fi
+    rm -f "$_pf"
+    return 1
+}
+
+cleanup_loop() {
+    lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
+    rm -f "$PID_FILE"
+    log_msg "INFO" "Dashboard-Loop beendet (preventScreenSaver=0)"
+}
+
+do_loop() {
+    trap '' HUP
+    trap 'cleanup_loop; exit 0' TERM INT EXIT
+    lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+    if [ -n "$FRONTLIGHT_LEVEL" ]; then
+        lipc-set-prop -i com.lab126.powerd flIntensity "$FRONTLIGHT_LEVEL" >/dev/null 2>&1 || true
+    fi
+    log_msg "INFO" "Dashboard-Loop gestartet (PID=$$, Intervall=${REFRESH_INTERVAL_SEC}s, Mode=${SLEEP_MODE})"
+
+    while true; do
+        do_fetch || true
+        if [ "$SLEEP_MODE" = "rtcwake" ]; then
+            sync
+            /usr/sbin/rtcwake -d /dev/rtc1 -m mem -s "${REFRESH_INTERVAL_SEC:-300}" >/dev/null 2>&1 || sleep "${REFRESH_INTERVAL_SEC:-300}"
+        else
+            sleep "${REFRESH_INTERVAL_SEC:-300}"
+        fi
+    done
+}
+
+do_start() {
+    stop_pidfile "$TOUCH_PID_FILE" "Touch-Dashboard" "touch_dashboard.py" || true
+    if is_running; then
+        pid="$(cat "$PID_FILE")"
+        log_msg "INFO" "Dashboard-Loop läuft bereits (PID=$pid)"
+        banner_msg "Läuft bereits (PID $pid)"
+        return 0
+    fi
+    rm -f "$PID_FILE"
+    /bin/sh "${EXT_DIR}/bin/dashboard.sh" _loop </dev/null >>"$LOG_FILE" 2>&1 &
+    new_pid=$!
+    printf '%s' "$new_pid" > "$PID_FILE"
+    log_msg "INFO" "Hintergrund-Loop gestartet (PID=$new_pid)"
+    return 0
+}
+
+do_touch() {
+    stop_pidfile "$PID_FILE" "Dashboard-Loop" "dashboard.sh" || true
+    if is_touch_running; then
+        pid="$(cat "$TOUCH_PID_FILE")"
+        log_msg "INFO" "Touch-Dashboard läuft bereits (PID=$pid)"
+        banner_msg "Touch läuft bereits (PID $pid)"
+        return 0
+    fi
+    rm -f "$TOUCH_PID_FILE"
+    "$PYTHON" "${EXT_DIR}/bin/touch_dashboard.py" </dev/null >>"$LOG_FILE" 2>&1 &
+    new_pid=$!
+    printf '%s' "$new_pid" > "$TOUCH_PID_FILE"
+    log_msg "INFO" "Touch-Dashboard gestartet (PID=$new_pid)"
+    return 0
+}
+
+do_stop() {
+    stopped_any=0
+    stop_pidfile "$PID_FILE" "Dashboard-Loop" "dashboard.sh" && stopped_any=1 || true
+    stop_pidfile "$TOUCH_PID_FILE" "Touch-Dashboard" "touch_dashboard.py" && stopped_any=1 || true
+    if [ "$stopped_any" -eq 0 ]; then
+        log_msg "INFO" "Kein Dashboard-Prozess aktiv"
+    fi
+    lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
+    if [ "${QUIET_STATUS:-0}" != "1" ]; then
+        banner_msg "Dashboard gestoppt"
+    fi
+}
+
+do_autostart_on() {
+    touch "$AUTOSTART_FLAG"
+    log_msg "INFO" "Touch-Dashboard Autostart aktiviert ($AUTOSTART_FLAG)"
+    if [ "${QUIET_STATUS:-0}" != "1" ]; then
+        banner_msg "Autostart aktiviert"
+    fi
+}
+
+do_autostart_off() {
+    rm -f "$AUTOSTART_FLAG"
+    log_msg "INFO" "Touch-Dashboard Autostart deaktiviert"
+    if [ "${QUIET_STATUS:-0}" != "1" ]; then
+        banner_msg "Autostart deaktiviert"
+    fi
+}
+
+do_autostart_boot() {
+    if [ ! -f "$AUTOSTART_FLAG" ]; then
+        return 0
+    fi
+    log_msg "INFO" "Autostart beim Boot gestartet — warte auf awesome/wlan0"
+    waited=0
+    while [ "$waited" -lt 25 ]; do
+        if pidof awesome >/dev/null 2>&1 && ifconfig wlan0 2>/dev/null | grep -q "inet addr:"; then
+            break
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+    sleep 5
+    do_touch
+}
+
+do_status() {
+    if is_running; then
+        state="RUNNING (PID $(cat "$PID_FILE"))"
+    else
+        state="STOPPED"
+    fi
+    if is_touch_running; then
+        t_state="RUNNING (PID $(cat "$TOUCH_PID_FILE"))"
+    else
+        t_state="STOPPED"
+    fi
+    if [ -f "$AUTOSTART_FLAG" ]; then
+        a_state="ENABLED"
+    else
+        a_state="DISABLED"
+    fi
+    batt="$(gasgauge-info -c 2>/dev/null || echo '?')"
+    etag="$(cat "$ETAG_FILE" 2>/dev/null || echo '-')"
+    url_info="${DASHBOARD_URL:-<leer / Demo>}"
+    printf 'Loop: %s\nTouch: %s\nAutostart: %s\nURL: %s\nETag: %s\nBattery: %s\nMode: %s (%ss)\n' \
+        "$state" "$t_state" "$a_state" "$url_info" "$etag" "$batt" "$SLEEP_MODE" "$REFRESH_INTERVAL_SEC"
+    if [ -f "$LOG_FILE" ]; then
+        echo "--- Letzte Logzeilen ---"
+        tail -n 3 "$LOG_FILE"
+    fi
+    if [ "${QUIET_STATUS:-0}" != "1" ]; then
+        banner_msg "Touch: $t_state | Autostart: $a_state"
+    fi
+}
+
+case "${1:-status}" in
+    touch)
+        do_touch
+        ;;
+    autostart_on)
+        do_autostart_on
+        ;;
+    autostart_off)
+        do_autostart_off
+        ;;
+    autostart_boot)
+        do_autostart_boot
+        ;;
+    demo)
+        do_demo
+        ;;
+    fetch)
+        do_fetch
+        ;;
+    start)
+        do_start
+        ;;
+    stop)
+        do_stop
+        ;;
+    status)
+        do_status
+        ;;
+    _loop)
+        do_loop
+        ;;
+    *)
+        echo "Usage: $0 {touch|demo|fetch|start|stop|status|autostart_on|autostart_off}" >&2
+        exit 2
+        ;;
+esac

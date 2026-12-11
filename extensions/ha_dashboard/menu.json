@@ -1,0 +1,92 @@
+{
+	"items": [
+		{
+			"name": "HA Dashboard",
+			"priority": 1,
+			"items": [
+				{
+					"name": "Touch-Dashboard starten",
+					"action": "./bin/dashboard.sh",
+					"params": "touch",
+					"priority": 1,
+					"exitmenu": true,
+					"refresh": false,
+					"status": false,
+					"internal": "status Interaktives Touch-Dashboard starten"
+				},
+				{
+					"name": "Demo-Testbild anzeigen",
+					"action": "./bin/dashboard.sh",
+					"params": "demo",
+					"priority": 2,
+					"exitmenu": true,
+					"refresh": false,
+					"status": false,
+					"internal": "status Demo-Dashboard rendern"
+				},
+				{
+					"name": "Dashboard einmal abrufen",
+					"action": "./bin/dashboard.sh",
+					"params": "fetch",
+					"priority": 3,
+					"exitmenu": true,
+					"refresh": false,
+					"status": false,
+					"internal": "status Dashboard-PNG abrufen"
+				},
+				{
+					"name": "Dashboard-Loop starten",
+					"action": "./bin/dashboard.sh",
+					"params": "start",
+					"priority": 4,
+					"exitmenu": true,
+					"refresh": false,
+					"status": false,
+					"internal": "status Dashboard-Loop starten"
+				},
+				{
+					"name": "Dashboard-Loop stoppen",
+					"action": "./bin/dashboard.sh",
+					"params": "stop",
+					"priority": 5,
+					"exitmenu": false,
+					"refresh": false,
+					"status": false,
+					"internal": "status Dashboard-Loop stoppen"
+				},
+				{
+					"name": "Status anzeigen",
+					"action": "./bin/dashboard.sh",
+					"params": "status",
+					"priority": 6,
+					"exitmenu": false,
+					"refresh": false,
+					"status": false,
+					"internal": "status Dashboard-Status pruefen"
+				},
+				{
+					"name": "Autostart aktivieren",
+					"if": "\"/mnt/us/extensions/ha_dashboard/autostart\" -f!",
+					"action": "./bin/dashboard.sh",
+					"params": "autostart_on",
+					"priority": 7,
+					"exitmenu": false,
+					"refresh": true,
+					"status": false,
+					"internal": "status Touch-Dashboard Autostart aktivieren"
+				},
+				{
+					"name": "Autostart deaktivieren",
+					"if": "\"/mnt/us/extensions/ha_dashboard/autostart\" -f",
+					"action": "./bin/dashboard.sh",
+					"params": "autostart_off",
+					"priority": 7,
+					"exitmenu": false,
+					"refresh": true,
+					"status": false,
+					"internal": "status Touch-Dashboard Autostart deaktivieren"
+				}
+			]
+		}
+	]
+}

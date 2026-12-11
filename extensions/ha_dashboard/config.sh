@@ -1,0 +1,38 @@
+#!/bin/sh
+# Konfiguration für die KUAL-Extension "HA Dashboard" auf dem Kindle PW2
+# HINWEIS: HA_TOKEN bleibt in dieser Vorlage leer und wird erst beim
+# Deploy aus f:\Projekte\home-assistant\.env in die Kindle-Kopie injiziert.
+
+# Basis-URL der Home-Assistant-Instanz (ohne abschließenden Slash)
+HA_URL="http://192.168.178.204"
+
+# url_path des dedizierten HA-Storage-Dashboards (oder "default" für Haupt-Dashboard)
+HA_DASHBOARD_PATH="kindle-dashboard"
+
+# Optional: URL zu einem extern gerenderten 758x1024-PNG (für statischen Loop)
+DASHBOARD_URL=""
+
+# Optionaler HTTP-Auth-Header für DASHBOARD_URL
+AUTH_HEADER=""
+
+# Home-Assistant Long-Lived Access Token (wird beim Deploy auf dem Kindle befüllt)
+HA_TOKEN=""
+
+# Ziel-URL für den Erreichbarkeitstest im Demo-Testbild
+HA_PROBE_URL="http://192.168.178.204/"
+
+# Aktualisierungsintervall in Sekunden (z. B. 300 = 5 Minuten)
+REFRESH_INTERVAL_SEC=300
+
+# Schlafmodus für statischen Loop: active | rtcwake
+SLEEP_MODE="active"
+
+# Optionale Frontlight-Helligkeit (0..24); leer lassen = unverändert
+FRONTLIGHT_LEVEL=""
+
+# 1 = wenn DASHBOARD_URL im statischen Loop leer ist, Demo-Testbild anzeigen
+FALLBACK_TO_DEMO=1
+
+# RAM-Logdatei und maximale Loggröße in Bytes (schont den Kindle-Flashspeicher)
+LOG_FILE="/tmp/ha_dashboard.log"
+LOG_MAX_BYTES=262144
