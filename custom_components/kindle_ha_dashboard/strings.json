@@ -142,8 +142,7 @@
     "button": {
       "refresh": { "name": "Refresh now" },
       "full_refresh": { "name": "Full E-Ink refresh" },
-      "lock_now": { "name": "Lock now" },
-      "start_sleep_display": { "name": "Start sleep display" }
+      "lock_now": { "name": "Lock now" }
     }
   }
 }

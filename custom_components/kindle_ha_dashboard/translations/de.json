@@ -142,8 +142,7 @@
     "button": {
       "refresh": { "name": "Jetzt aktualisieren" },
       "full_refresh": { "name": "Full E-Ink Refresh" },
-      "lock_now": { "name": "Jetzt sperren" },
-      "start_sleep_display": { "name": "Schlaf-Anzeige starten" }
+      "lock_now": { "name": "Jetzt sperren" }
     }
   }
 }

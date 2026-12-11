@@ -64,6 +64,7 @@ class KindleSleepModeSwitch(KindleEntity, SwitchEntity, RestoreEntity):
                 self.coordinator.desired_sleep_settings_ts = int(attrs["kindle_sleep_settings_ts"])
         except (TypeError, ValueError):
             pass
+        self.async_write_ha_state()
 
     @property
     def available(self) -> bool:

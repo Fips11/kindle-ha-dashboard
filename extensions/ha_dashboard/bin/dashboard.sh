@@ -332,6 +332,9 @@ do_sleep_loop() {
     log_msg "INFO" "Sleep Display loop started (PID=$$, dashboard=${SLEEP_DASHBOARD_PATH:-$HA_DASHBOARD_PATH}, interval=${SLEEP_INTERVAL_SEC:-300}s, grace=${SLEEP_GRACE_SEC:-20}s, mode=${SLEEP_MODE}, rtc=${_rtc_dev:-none})"
 
     while true; do
+        lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
+        lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+        lipc-set-prop -i com.lab126.powerd deferSuspend 60000 >/dev/null 2>&1 || true
         wait_for_wifi || log_msg "WARN" "Wi-Fi not ready before Sleep Display render"
         do_sleep_once
         rc=$?
@@ -356,6 +359,7 @@ do_sleep_loop() {
         # Always keep the Kindle awake for SLEEP_GRACE_SEC (default 20s) before suspending
         # so the user can never be locked out from KUAL or SSH.
         if [ "$_grace" -gt 0 ] 2>/dev/null; then
+            lipc-set-prop -i com.lab126.powerd deferSuspend $(( (_grace + 15) * 1000 )) >/dev/null 2>&1 || true
             log_msg "INFO" "Sleep Display grace window: ${_grace}s before suspend"
             interruptible_sleep "$_grace"
         fi
@@ -455,6 +459,9 @@ do_touch() {
     ensure_firewall
     stop_pidfile "$PID_FILE" "Legacy static loop" "dashboard.sh" || true
     stop_pidfile "$SLEEP_PID_FILE" "Sleep Display" "dashboard.sh" || true
+    lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
+    lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+    lipc-set-prop -i com.lab126.powerd deferSuspend 300000 >/dev/null 2>&1 || true
     if is_touch_running; then
         pid="$(cat "$TOUCH_PID_FILE")"
         log_msg "INFO" "Touch dashboard already running (PID=$pid)"

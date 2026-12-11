@@ -683,7 +683,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.4.0",
+            "sw_version": "1.4.1",
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,
@@ -1332,13 +1332,27 @@ class TouchDashboardApp:
             except Exception:
                 pass
 
+    def _keep_awake(self) -> None:
+        """Keep Kindle powerd awake and Wi-Fi reachable while Interactive Dashboard is open."""
+        for prop, val in (
+            ("preventScreenSaver", "1"),
+            ("touchScreenSaverTimeout", "1"),
+            ("deferSuspend", "300000"),
+        ):
+            subprocess.call(
+                ["lipc-set-prop", "-i", "com.lab126.powerd", prop, val],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
     def acquire_ui(self, dev: Any) -> None:
         """Acquire preventScreenSaver, EVIOCGRAB, and pause awesome/pillow if grab succeeded."""
         subprocess.call(
-            ["lipc-set-prop", "-i", "com.lab126.powerd", "preventScreenSaver", "1"],
+            ["lipc-set-prop", "-i", "com.lab126.powerd", "wakeUp", "1"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        self._keep_awake()
         try:
             dev.grab()
             self.grabbed_dev = dev
@@ -1504,11 +1518,18 @@ class TouchDashboardApp:
             drag_nodes: List[int] = []
             last_action_ts = 0.0
             last_refresh_ts = time.time()
+            last_keepalive_ts = time.time()
 
             while self.running:
-                timeout = max(1.0, current_refresh_sec() - (time.time() - last_refresh_ts))
+                now_loop = time.time()
+                if (now_loop - last_keepalive_ts) >= 60.0:
+                    self._keep_awake()
+                    last_keepalive_ts = now_loop
+
+                timeout = max(1.0, current_refresh_sec() - (now_loop - last_refresh_ts))
+                timeout = min(timeout, max(1.0, 60.0 - (now_loop - last_keepalive_ts)))
                 if self.lock_mode == "full" and self.is_lock_enabled() and self.is_unlocked() and not self.lock_screen_active:
-                    timeout = min(timeout, max(1.0, self.unlocked_until - time.time()))
+                    timeout = min(timeout, max(1.0, self.unlocked_until - now_loop))
 
                 rlist, _, _ = select.select([fd, wake_r], [], [], timeout)
                 if not self.running:

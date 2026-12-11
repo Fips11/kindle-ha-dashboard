@@ -93,7 +93,6 @@ class KindleSleepDashboardSelect(KindleEntity, SelectEntity):
     """Select the 2nd Home Assistant dashboard rendered in low-power Sleep Display mode."""
 
     _attr_translation_key = "sleep_dashboard_select"
-    _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = "mdi:weather-night"
 
     def __init__(self, coordinator: KindleCoordinator) -> None:
@@ -107,7 +106,10 @@ class KindleSleepDashboardSelect(KindleEntity, SelectEntity):
     @property
     def options(self) -> list[str]:
         opts = [path for path, _label in get_ha_dashboards(self.hass)]
-        cur = self.current_option or ""
+        cur = (
+            self.coordinator.desired_sleep_dashboard
+            or str((self.coordinator.data or {}).get("sleep_dashboard_path") or "").strip()
+        )
         if cur and cur not in opts:
             opts.append(cur)
         return opts or ["lovelace"]
