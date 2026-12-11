@@ -2,7 +2,7 @@
 
 Touch dashboard for jailbroken Kindles (FW 5.x) with a matching Home Assistant integration.
 
-The Kindle fetches views, entity states, and history data directly from Home Assistant and renders them as grayscale PNGs via FBInk. You can switch pages by swiping or tapping, toggle lights, switches, or scenes right on the screen, and tap the black top header bar to hide or show the bottom control buttons (freeing extra space for cards). Optionally, the Kindle announces itself over mDNS (`_kindle-ha._tcp.local.`) and exposes battery telemetry, frontlight, page selection, and configuration entities in Home Assistant.
+The Kindle fetches views, entity states, and history data directly from Home Assistant and renders them as grayscale PNGs via FBInk. You can switch pages by swiping or tapping, toggle lights, switches, or scenes right on the screen, tap charts to cycle between `6h`, `24h`, and `48h`, and tap the black top header bar to hide or show the bottom control buttons (freeing extra space for cards). Optionally, the Kindle announces itself over mDNS (`_kindle-ha._tcp.local.`) and exposes battery telemetry, frontlight controls, dashboard/page selection, sleep mode, and restart/configuration entities in Home Assistant.
 
 <p>
   <img src="docs/media/dashboard.jpg" alt="Kindle Paperwhite 2 running the Home Assistant E-Ink dashboard" width="300" />
@@ -86,6 +86,8 @@ Linux / macOS:
 ./scripts/install_ssh.sh --host 192.168.1.50 --env-file ./.env --install-upstart --restart-touch
 ```
 
+When updating an already configured Kindle, pass `-KeepConfig` (PowerShell) or `--keep-config` (Bash) to preserve your existing `config.sh` on the device.
+
 ### Setting Up Boot Autostart Later
 
 If you installed over USB, you can enable the Upstart autostart service directly on the device:
@@ -147,12 +149,20 @@ You can switch dashboards at any time using the `Dashboard` dropdown entity on t
 4. Add cards using the supported types: `tile`, `button`, `light`, `entity`, `gauge`, `entities`, `glance`, `heading`, `history-graph`, `statistics-graph`, and `sensor` (`graph: line`). Aim for 4 to 8 tiles or 1 to 2 charts per view so everything fits cleanly without scrolling.
 5. Select the dashboard in Home Assistant (or tap `Refresh` on the Kindle) to load the changes immediately.
 
+### Home Assistant Entities
+
+Once connected, the integration creates one device with 26 entities:
+
+- Controls: `View`, `Dashboard`, `Sleep display dashboard`, `Sleep display mode`, `Frontlight` (on/off and brightness), `Frontlight brightness` (direct `0..24` slider), `Refresh now`, and `Lock now`.
+- Sensors: `Battery` (`%`), `Battery voltage` (`mV`), `Battery current` (`mA`), `Charging`, `Wi-Fi signal`, `Active view`, `Last sync`, `IP address`, `Dashboard active`, and `Pattern lock`.
+- Configuration: `Refresh interval`, `Sleep display interval`, `Display language` (`en`/`de`), `Lock mode`, `Lock timeout`, `Autostart`, `Full E-Ink refresh`, and `Restart` (triggers a clean system reboot on the Kindle).
+
 ## Sleep Display Mode (2nd Dashboard)
 
-Besides the interactive touch dashboard (which stays awake for instant touch and Home Assistant control), you can configure a second dashboard for low-power display-only use with `rtcwake` deep sleep:
+Besides the interactive touch dashboard (which stays awake via a 60-second `powerd` keepalive for instant touch and Home Assistant control), you can configure a second dashboard for low-power display-only use with `rtcwake` deep sleep:
 
 - Pick the second dashboard in Home Assistant via the `Sleep display dashboard` (`Schlaf-Dashboard`) dropdown and set the wakeup interval with `Sleep display interval` (60 to 86400 s). You can also set `SLEEP_DASHBOARD_PATH`, `SLEEP_INTERVAL_SEC`, `SLEEP_GRACE_SEC` (default `20` s), `SLEEP_FRONTLIGHT_LEVEL` (default `0`), and `AUTOSTART_MODE="sleep"` in `config.sh`.
-- Toggle it from Home Assistant with the `Sleep display mode` (`Schlaf-Modus`) switch (or `Start sleep display` button / KUAL `HA Dashboard -> Start Sleep Display (Low Power)` / `dashboard.sh sleep_start`).
+- Toggle it from Home Assistant with the `Sleep display mode` (`Schlaf-Modus`) switch, from KUAL via `HA Dashboard -> Start Sleep Display (Low Power)`, or over SSH with `dashboard.sh sleep_start`.
 - Before every `rtcwake` suspend (both on start and after each wakeup), the Kindle always waits `SLEEP_GRACE_SEC` (default 20 seconds) so you can still access KUAL or SSH without getting locked out.
 - Wakeup pull from Home Assistant: `Sleep display mode`, `Sleep display dashboard`, and `Sleep display interval` stay editable in Home Assistant even while the Kindle is asleep. On its next wakeup cycle, the Kindle reads those settings from Home Assistant, applies any updated dashboard or interval, and automatically switches back to the interactive dashboard if `Sleep display mode` was turned off.
 - Press the power button at any time during `rtcwake` sleep to wake the Kindle early: it detects the manual wakeup, exits Sleep Display mode automatically, and returns straight to the interactive touch dashboard (and Home Assistant syncs the `Sleep display mode` switch back to off).
@@ -174,7 +184,7 @@ Set or clear the pattern on the device or via SSH (only a salted SHA-256 hash is
 Use `LOCK_MODE` in `config.sh` or Home Assistant (`Lock mode`, `Lock timeout`, `Lock now`, `Pattern lock`) to configure behavior:
 
 - `off`: No lock (default).
-- `control`: Dashboard stays visible, while switches, frontlight buttons, and Exit prompt for the pattern and stay unlocked for `LOCK_TIMEOUT_SEC` (15 to 600 s, default 60 s).
+- `control`: Dashboard stays visible, while switches, frontlight buttons, `IPs`, and Exit prompt for the pattern and stay unlocked for `LOCK_TIMEOUT_SEC` (15 to 600 s, default 60 s).
 - `full`: Covers the whole display with the lock screen once the timeout expires.
 
 Five wrong attempts trigger a 30-second lockout.
