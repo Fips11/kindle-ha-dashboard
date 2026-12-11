@@ -36,6 +36,54 @@
       "unique_id_mismatch": "Device ID does not match the existing entry."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Push Home Assistant Profile to Kindle",
+        "description": "Send this Home Assistant URL and a Long-Lived Access Token directly to the Kindle (stored in ha_profiles.json on the Kindle, never saved in Home Assistant options).",
+        "data": {
+          "ha_url": "Home Assistant URL (use IPv4, not .local)",
+          "ha_token": "Long-Lived Access Token",
+          "ha_dashboard_path": "Dashboard path",
+          "activate": "Activate immediately on Kindle"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to send profile to Kindle (check connection, API token, and IP filter).",
+      "invalid_url": "Enter a valid http:// or https:// URL.",
+      "missing_token": "Enter a Home Assistant Long-Lived Access Token.",
+      "invalid_dashboard_path": "Dashboard path may only contain letters, digits, underscores, and hyphens."
+    }
+  },
+  "services": {
+    "push_ha_profile": {
+      "name": "Push Home Assistant profile",
+      "description": "Send a Home Assistant URL, Long-Lived Access Token, and dashboard path directly to the Kindle.",
+      "fields": {
+        "device_id": {
+          "name": "Kindle device",
+          "description": "Target Kindle device (optional if only one Kindle is configured)."
+        },
+        "ha_url": {
+          "name": "Home Assistant URL",
+          "description": "Reachable http(s) URL of this Home Assistant instance (auto-detected IPv4 if omitted)."
+        },
+        "ha_token": {
+          "name": "Long-Lived Access Token",
+          "description": "Home Assistant Long-Lived Access Token to store on the Kindle."
+        },
+        "ha_dashboard_path": {
+          "name": "Dashboard path",
+          "description": "Lovelace dashboard URL path on Home Assistant (defaults to current setting)."
+        },
+        "activate": {
+          "name": "Activate immediately",
+          "description": "Switch the Kindle to this Home Assistant instance right after saving the profile."
+        }
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "battery": { "name": "Battery" },

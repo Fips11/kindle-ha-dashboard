@@ -6,13 +6,25 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_ACCESS_TOKEN, CONF_HOST, CONF_PORT
+from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import selector
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from .const import DEFAULT_PORT, DOMAIN
-from .coordinator import async_fetch_kindle_status
+from .const import (
+    ATTR_ACTIVATE,
+    ATTR_HA_DASHBOARD_PATH,
+    ATTR_HA_TOKEN,
+    ATTR_HA_URL,
+    DEFAULT_DASHBOARD_PATH,
+    DEFAULT_PORT,
+    DOMAIN,
+    normalize_ha_url,
+    validate_dashboard_path,
+)
+from .coordinator import KindleCoordinator, async_fetch_kindle_status, async_resolve_default_ha_url
 
 PORT_VALIDATOR = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
 
@@ -146,3 +158,79 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
             }
         )
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Return options flow for pushing this HA server profile to the Kindle."""
+        return KindleDashboardOptionsFlow()
+
+
+class KindleDashboardOptionsFlow(OptionsFlow):
+    """Push a Home Assistant URL, access token, and dashboard path to the Kindle."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show form and push profile to Kindle without storing the token in HA options."""
+        errors: dict[str, str] = {}
+        coordinator: KindleCoordinator | None = getattr(self.config_entry, "runtime_data", None)
+        target_host = str(self.config_entry.data.get(CONF_HOST, ""))
+        suggested_url = await async_resolve_default_ha_url(self.hass, target_host)
+        cur_dash = str(
+            ((coordinator.data or {}).get("ha_dashboard_path") if coordinator else None)
+            or DEFAULT_DASHBOARD_PATH
+        )
+
+        if user_input is not None:
+            raw_url = str(user_input.get(ATTR_HA_URL, "") or "").strip()
+            raw_token = str(user_input.get(ATTR_HA_TOKEN, "") or "").strip()
+            raw_dash = str(user_input.get(ATTR_HA_DASHBOARD_PATH, "") or "").strip()
+            activate = bool(user_input.get(ATTR_ACTIVATE, True))
+
+            try:
+                clean_url = normalize_ha_url(raw_url)
+            except ValueError:
+                errors[ATTR_HA_URL] = "invalid_url"
+                clean_url = raw_url
+
+            if not raw_token:
+                errors[ATTR_HA_TOKEN] = "missing_token"
+
+            try:
+                clean_dash = validate_dashboard_path(raw_dash)
+            except ValueError:
+                errors[ATTR_HA_DASHBOARD_PATH] = "invalid_dashboard_path"
+                clean_dash = raw_dash
+
+            if not errors:
+                if coordinator is None:
+                    errors["base"] = "cannot_connect"
+                else:
+                    try:
+                        await coordinator.async_push_ha_profile(
+                            ha_url=clean_url,
+                            ha_token=raw_token,
+                            dashboard_path=clean_dash,
+                            activate=activate,
+                        )
+                    except HomeAssistantError:
+                        errors["base"] = "cannot_connect"
+                    else:
+                        # Do not persist ha_token inside Home Assistant's config_entries storage
+                        return self.async_create_entry(title="", data={})
+
+            suggested_url = raw_url or suggested_url
+            cur_dash = raw_dash or cur_dash
+
+        schema = vol.Schema(
+            {
+                vol.Required(ATTR_HA_URL, default=suggested_url): str,
+                vol.Required(ATTR_HA_TOKEN, default=""): selector.TextSelector(
+                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+                ),
+                vol.Required(ATTR_HA_DASHBOARD_PATH, default=cur_dash): str,
+                vol.Required(ATTR_ACTIVATE, default=True): bool,
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

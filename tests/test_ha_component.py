@@ -68,12 +68,22 @@ class TestHaCustomComponent(unittest.TestCase):
             with open(p, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
             self.assertIn("config", data)
+            self.assertIn("options", data)
+            self.assertIn("services", data)
             self.assertIn("entity", data)
             shapes.append(_key_shape(data))
             loaded.append(data)
         self.assertEqual(shapes[0], shapes[1])
         self.assertEqual(shapes[0], shapes[2])
         self.assertEqual(loaded[0], loaded[1])
+
+        services_path = os.path.join(COMP_DIR, "services.yaml")
+        self.assertTrue(os.path.isfile(services_path))
+        with open(services_path, "r", encoding="utf-8") as fh:
+            srv_txt = fh.read()
+        self.assertIn("push_ha_profile:", srv_txt)
+        for field in ("device_id:", "ha_url:", "ha_token:", "ha_dashboard_path:", "activate:"):
+            self.assertIn(field, srv_txt)
 
     def test_all_python_files_compile(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,6 +112,15 @@ class TestHaCustomComponent(unittest.TestCase):
         for level in (1, 6, 12, 18, 24):
             ha_b = mod.kindle_to_ha_brightness(level)
             self.assertEqual(mod.ha_to_kindle_brightness(ha_b), level)
+
+        self.assertTrue(mod.is_ip_literal("192.0.2.10"))
+        self.assertFalse(mod.is_ip_literal("homeassistant.local"))
+        self.assertEqual(mod.normalize_ha_url("http://192.0.2.10:8123/"), "http://192.0.2.10:8123")
+        with self.assertRaises(ValueError):
+            mod.normalize_ha_url("ftp://192.0.2.10")
+        self.assertEqual(mod.validate_dashboard_path("kindle-dashboard"), "kindle-dashboard")
+        with self.assertRaises(ValueError):
+            mod.validate_dashboard_path("bad;path")
 
 
 if __name__ == "__main__":

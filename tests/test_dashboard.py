@@ -907,6 +907,54 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             self.assertEqual(parsed_cfg["HA_DASHBOARD_PATH"], "second-dash")
             self.assertTrue(app._is_ip_allowed("192.0.2.49"))
 
+            # Push a new HA profile over /api/control without activating first
+            done_save = threading.Event()
+            box_save: dict = {}
+            app._cmd_queue.put(
+                (
+                    {
+                        "action": "upsert_ha_profile",
+                        "ha_url": "http://192.0.2.88:8123/",
+                        "ha_token": "tok_pushed",
+                        "ha_dashboard_path": "pushed-dash",
+                        "activate": False,
+                    },
+                    done_save,
+                    box_save,
+                )
+            )
+            app._process_pending_commands()
+            self.assertTrue(done_save.is_set())
+            self.assertTrue(box_save.get("ok"))
+            self.assertEqual(common.parse_config(cfg_path)["HA_URL"], "http://192.0.2.49:8123")
+            saved_after = common.load_ha_profiles(profiles_path)
+            self.assertEqual(saved_after["192.0.2.88"]["token"], "tok_pushed")
+            self.assertEqual(saved_after["192.0.2.88"]["dashboard_path"], "pushed-dash")
+
+            # Push with activate=True switches active HA immediately and never leaks token in status
+            done_act = threading.Event()
+            box_act: dict = {}
+            app._cmd_queue.put(
+                (
+                    {
+                        "action": "upsert_ha_profile",
+                        "ha_url": "http://192.0.2.88:8123",
+                        "ha_token": "tok_pushed_v2",
+                        "ha_dashboard_path": "pushed-dash",
+                        "activate": True,
+                    },
+                    done_act,
+                    box_act,
+                )
+            )
+            redraw_act, flash_act, reset_act = app._process_pending_commands()
+            self.assertTrue(done_act.is_set())
+            self.assertTrue(box_act.get("ok"))
+            self.assertTrue(redraw_act and flash_act and reset_act)
+            self.assertEqual(box_act["status"]["ha_url"], "http://192.0.2.88:8123")
+            self.assertNotIn("tok_pushed", json.dumps(box_act["status"]))
+            self.assertEqual(common.parse_config(cfg_path)["HA_TOKEN"], "tok_pushed_v2")
+
             for hnd in list(app.logger.handlers):
                 hnd.close()
                 app.logger.removeHandler(hnd)

@@ -149,12 +149,17 @@ Tap `IPs` in the bottom control bar to see every IP address that has contacted t
 - Tap `Block` or `Allow` next to any client IP. Changes take effect immediately and are saved to `config.sh` (`IP_FILTER_MODE`, `ALLOWED_IPS`, `BLOCKED_IPS`).
 - Tap `Use HA` next to any known IP to point the Kindle dashboard to that Home Assistant instance right away.
 
-Because each Home Assistant instance uses its own access token, you can store credentials for multiple servers in `/mnt/us/extensions/ha_dashboard/ha_profiles.json` (your active `config.sh` server is saved automatically on startup):
+Because each Home Assistant instance uses its own access token, you can push a server profile straight from Home Assistant without SSH:
+
+- Open **Settings -> Devices & Services -> Kindle HA E-Ink Dashboard -> Configure**, enter your Long-Lived Access Token (the local IPv4 URL is prefilled), and choose whether to activate immediately or just save it for switching on the Kindle.
+- Or call the action `kindle_ha_dashboard.push_ha_profile` from Developer Tools / automations.
+
+You can also add profiles over SSH (your active `config.sh` server is saved automatically on startup):
 ```bash
 ssh -p 22 root@192.168.1.50 "/mnt/us/extensions/ha_dashboard/bin/dashboard.sh add_ha http://192.168.1.60:8123 YOUR_LONG_LIVED_TOKEN kindle-dashboard"
 ```
 
-After saving a profile, tapping `Use HA` on that IP switches `HA_URL`, `HA_TOKEN`, and the dashboard path in one tap.
+All saved profiles live in `/mnt/us/extensions/ha_dashboard/ha_profiles.json` on the Kindle (never persisted in Home Assistant's options storage). Once a profile is stored, tapping `Use HA` on that IP switches `HA_URL`, `HA_TOKEN`, and the dashboard path in one tap.
 
 ## Security Notes
 

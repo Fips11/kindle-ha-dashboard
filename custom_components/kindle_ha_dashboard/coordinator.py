@@ -6,20 +6,70 @@ import asyncio
 import logging
 from typing import Any
 
+from urllib.parse import urlparse
+
 import aiohttp
 
+from homeassistant.components.network import async_get_source_ip
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ACCESS_TOKEN, CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import API_TIMEOUT, DEFAULT_PORT, DEFAULT_SCAN_INTERVAL, DOMAIN
+from .const import (
+    API_TIMEOUT,
+    DEFAULT_DASHBOARD_PATH,
+    DEFAULT_PORT,
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+    is_ip_literal,
+    normalize_ha_url,
+    validate_dashboard_path,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 type KindleConfigEntry = ConfigEntry[KindleCoordinator]
+
+
+async def async_resolve_default_ha_url(hass: HomeAssistant, target_host: str = "") -> str:
+    """Resolve a Kindle-reachable Home Assistant URL, preferring an IPv4 address over .local."""
+    internal_url = ""
+    try:
+        internal_url = get_url(
+            hass,
+            allow_external=False,
+            allow_cloud=False,
+            prefer_external=False,
+        ).rstrip("/")
+    except NoURLAvailableError:
+        internal_url = str(hass.config.internal_url or "").strip().rstrip("/")
+
+    if internal_url:
+        host = urlparse(internal_url).hostname or ""
+        if is_ip_literal(host):
+            return internal_url
+
+    # Kindle BusyBox cannot resolve .local mDNS names, so prefer the outbound LAN IPv4 address.
+    try:
+        source_ip = await async_get_source_ip(hass, target_ip=target_host or None)
+    except Exception:
+        source_ip = None
+
+    if source_ip and is_ip_literal(source_ip):
+        api_cfg = hass.config.api
+        use_ssl = bool(api_cfg and api_cfg.use_ssl)
+        port = int(api_cfg.port) if api_cfg and api_cfg.port else 8123
+        scheme = "https" if use_ssl else "http"
+        host_fmt = f"[{source_ip}]" if ":" in source_ip else source_ip
+        if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+            return f"{scheme}://{host_fmt}"
+        return f"{scheme}://{host_fmt}:{port}"
+
+    return internal_url
 
 
 async def async_fetch_kindle_status(
@@ -32,8 +82,14 @@ async def async_fetch_kindle_status(
     url = f"http://{host}:{port}/api/status"
     try:
         async with asyncio.timeout(API_TIMEOUT), session.get(url) as resp:
+            if resp.status == 403:
+                raise HomeAssistantError(
+                    "Forbidden: this Home Assistant IP is blocked on the Kindle"
+                )
             resp.raise_for_status()
             data = await resp.json(content_type=None)
+    except HomeAssistantError:
+        raise
     except (aiohttp.ClientError, TimeoutError, ValueError) as err:
         raise HomeAssistantError(f"Kindle status request failed: {err}") from err
     if not isinstance(data, dict) or not data.get("device_id"):
@@ -79,8 +135,14 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ):
                 if resp.status == 401:
                     raise HomeAssistantError("Unauthorized: check Kindle API_TOKEN")
+                if resp.status == 403:
+                    raise HomeAssistantError(
+                        "Forbidden: this Home Assistant IP is blocked on the Kindle"
+                    )
                 resp.raise_for_status()
                 res = await resp.json(content_type=None)
+        except HomeAssistantError:
+            raise
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise HomeAssistantError(f"Kindle control command failed: {err}") from err
 
@@ -93,3 +155,27 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         else:
             await self.async_request_refresh()
         return res
+
+    async def async_push_ha_profile(
+        self,
+        ha_url: str,
+        ha_token: str,
+        dashboard_path: str | None = None,
+        activate: bool = True,
+    ) -> dict[str, Any]:
+        """Push a Home Assistant server URL and access token to the Kindle."""
+        clean_url = normalize_ha_url(ha_url)
+        clean_token = str(ha_token or "").strip()
+        if not clean_token:
+            raise HomeAssistantError("Home Assistant access token must not be empty")
+        raw_dash = dashboard_path or (self.data or {}).get("ha_dashboard_path") or DEFAULT_DASHBOARD_PATH
+        clean_dash = validate_dashboard_path(str(raw_dash))
+        return await self.async_send_control(
+            {
+                "action": "upsert_ha_profile",
+                "ha_url": clean_url,
+                "ha_token": clean_token,
+                "ha_dashboard_path": clean_dash,
+                "activate": bool(activate),
+            }
+        )

@@ -36,6 +36,54 @@
       "unique_id_mismatch": "Die Geräte-ID stimmt nicht mit dem bestehenden Eintrag überein."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Home-Assistant-Profil an Kindle senden",
+        "description": "Sendet diese Home-Assistant-URL samt Long-Lived Access Token direkt an den Kindle (wird dort in ha_profiles.json gespeichert und nicht in den HA-Optionen abgelegt).",
+        "data": {
+          "ha_url": "Home-Assistant-URL (IPv4 nutzen, kein .local)",
+          "ha_token": "Long-Lived Access Token",
+          "ha_dashboard_path": "Dashboard-Pfad",
+          "activate": "Sofort auf dem Kindle aktivieren"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Profil konnte nicht an den Kindle gesendet werden (Verbindung, API-Token und IP-Filter prüfen).",
+      "invalid_url": "Bitte eine gültige http://- oder https://-URL eingeben.",
+      "missing_token": "Bitte ein Home-Assistant Long-Lived Access Token eingeben.",
+      "invalid_dashboard_path": "Der Dashboard-Pfad darf nur Buchstaben, Ziffern, Unterstriche und Bindestriche enthalten."
+    }
+  },
+  "services": {
+    "push_ha_profile": {
+      "name": "Home-Assistant-Profil senden",
+      "description": "Sendet Home-Assistant-URL, Long-Lived Access Token und Dashboard-Pfad direkt an den Kindle.",
+      "fields": {
+        "device_id": {
+          "name": "Kindle-Gerät",
+          "description": "Ziel-Kindle (optional, wenn nur ein Kindle eingerichtet ist)."
+        },
+        "ha_url": {
+          "name": "Home-Assistant-URL",
+          "description": "Erreichbare http(s)-URL dieser Home-Assistant-Instanz (wird sonst automatisch als IPv4 ermittelt)."
+        },
+        "ha_token": {
+          "name": "Long-Lived Access Token",
+          "description": "Home-Assistant Long-Lived Access Token für den Kindle."
+        },
+        "ha_dashboard_path": {
+          "name": "Dashboard-Pfad",
+          "description": "Lovelace-Dashboard-Pfad in Home Assistant (Standard: aktuelle Einstellung)."
+        },
+        "activate": {
+          "name": "Sofort aktivieren",
+          "description": "Schaltet den Kindle nach dem Speichern sofort auf diese Home-Assistant-Instanz um."
+        }
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "battery": { "name": "Akku" },

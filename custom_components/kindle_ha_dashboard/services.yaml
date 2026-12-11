@@ -1,0 +1,27 @@
+push_ha_profile:
+  fields:
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: kindle_ha_dashboard
+    ha_url:
+      required: false
+      example: "http://192.168.1.10:8123"
+      selector:
+        text:
+    ha_token:
+      required: true
+      selector:
+        text:
+          type: password
+    ha_dashboard_path:
+      required: false
+      example: "kindle-dashboard"
+      selector:
+        text:
+    activate:
+      required: false
+      default: true
+      selector:
+        boolean:

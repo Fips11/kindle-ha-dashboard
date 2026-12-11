@@ -429,9 +429,9 @@ class TouchDashboardApp:
         self.clients_screen_active = False
         self.load_data(force_config=True, force_history=True)
         if target_token:
-            self.last_action = i18n.t(self.ui_lang, "clients_switched_ha", url=target_url)
+            self.last_action = i18n.t(self.ui_lang, "clients_switched_ha", host=target_url)
         else:
-            self.last_action = i18n.t(self.ui_lang, "clients_switched_ha_notoken", url=target_url)
+            self.last_action = i18n.t(self.ui_lang, "clients_switched_ha_notoken", host=target_url)
 
     def render_current(self, out_path: str = OUT_PNG, flash: bool = False) -> None:
         """Render active view (or 3x3 pattern lock / clients screen) to PNG and display via FBInk."""
@@ -704,13 +704,39 @@ class TouchDashboardApp:
                         self.last_action = i18n.t(self.ui_lang, "lock_not_configured")
                     redraw = True
                     flash = True
+                elif action == "upsert_ha_profile":
+                    ha_url = common.validate_ha_url(str(cmd.get("ha_url") or ""))
+                    ha_token = str(cmd.get("ha_token") or "").strip()
+                    dash_path = common.validate_dashboard_path(
+                        str(cmd.get("ha_dashboard_path") or self.cfg.get("HA_DASHBOARD_PATH") or "kindle-dashboard")
+                    )
+                    host, profiles = common.upsert_ha_profile(
+                        url=ha_url,
+                        token=ha_token,
+                        dashboard_path=dash_path,
+                        path=self.profiles_path,
+                    )
+                    self.ha_profiles = profiles
+                    if bool(cmd.get("activate", False)):
+                        self._switch_ha_host(host)
+                        redraw = True
+                        flash = True
+                        reset_timer = True
+                    else:
+                        self.last_action = i18n.t(self.ui_lang, "clients_profile_saved", host=host)
+                        redraw = bool(self.clients_screen_active)
+                        flash = False
                 else:
                     raise ValueError(f"Unknown action: {action}")
 
                 snap = self._refresh_status_snapshot()
                 box.update({"ok": True, "action": action, "status": snap})
             except Exception as exc:
-                self.logger.warning("API command failed (%s): %s", cmd, exc)
+                safe_cmd = {
+                    k: ("***" if "token" in str(k).lower() else v)
+                    for k, v in cmd.items()
+                }
+                self.logger.warning("API command failed (%s): %s", safe_cmd, exc)
                 box.update({"ok": False, "error": str(exc)})
             finally:
                 done.set()
