@@ -991,6 +991,16 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             self.assertTrue(done_go.is_set() and box_go.get("ok"))
             self.assertTrue(app._pending_sleep_handoff)
             self.assertFalse(app.running)
+            self.assertEqual(box_go["status"]["frontlight_max"], app.frontlight_max)
+
+            app.running = True
+            done_rb = threading.Event()
+            box_rb: dict = {}
+            app._cmd_queue.put(({"action": "reboot"}, done_rb, box_rb))
+            app._process_pending_commands()
+            self.assertTrue(done_rb.is_set() and box_rb.get("ok"))
+            self.assertTrue(app._pending_reboot)
+            self.assertFalse(app.running)
 
             # Verify HA wakeup pull: updates dashboard & interval, and switches back to interactive only on newer off timestamp
             started_file = os.path.join(tmp, "sleep_started.ts")

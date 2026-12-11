@@ -129,6 +129,7 @@ class TouchDashboardApp:
         self.show_controls = str(self.cfg.get("SHOW_CONTROLS", "1")).strip() != "0"
         self.sleep_dashboard_path = str(self.cfg.get("SLEEP_DASHBOARD_PATH", "") or "").strip()
         self._pending_sleep_handoff = False
+        self._pending_reboot = False
         self.lock_mode = self._normalize_lock_mode(self.cfg.get("LOCK_MODE", "off"))
         try:
             self.lock_timeout_sec = max(15, min(600, int(self.cfg.get("LOCK_TIMEOUT_SEC", "60") or 60)))
@@ -702,7 +703,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.4.3",
+            "sw_version": "1.5.0",
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,
@@ -713,6 +714,7 @@ class TouchDashboardApp:
             "battery_ma": batt_ma,
             "charging": bool(batt_ma is not None and batt_ma > 0),
             "frontlight": fl,
+            "frontlight_max": self.frontlight_max,
             "wifi_signal": wifi_sig,
             "uptime": uptime,
             "autostart": os.path.exists(autostart_path),
@@ -889,6 +891,12 @@ class TouchDashboardApp:
                     self._pending_sleep_handoff = True
                     self.running = False
                     self.last_action = i18n.t(self.ui_lang, "sleep_starting")
+                    redraw = False
+                    flash = False
+                elif action == "reboot":
+                    self._pending_reboot = True
+                    self.running = False
+                    self.last_action = i18n.t(self.ui_lang, "ha_rebooting")
                     redraw = False
                     flash = False
                 elif action == "upsert_ha_profile":
@@ -1688,7 +1696,21 @@ class TouchDashboardApp:
                 fd.close()
             except Exception:
                 pass
-            if self._pending_sleep_handoff:
+            if self._pending_reboot:
+                reboot_bin = "/sbin/reboot" if os.path.exists("/sbin/reboot") else "reboot"
+                try:
+                    subprocess.call(["sync"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.Popen(
+                        [reboot_bin],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    self.logger.info("Triggered system reboot (%s)", reboot_bin)
+                except Exception as exc:
+                    self.logger.warning("Failed to trigger reboot: %s", exc)
+            elif self._pending_sleep_handoff:
                 dash_sh = os.path.join(common.EXT_DIR, "bin", "dashboard.sh")
                 try:
                     subprocess.Popen(

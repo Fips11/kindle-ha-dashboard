@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
+from homeassistant.components.button import ButtonDeviceClass, ButtonEntity, ButtonEntityDescription
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -39,6 +39,14 @@ BUTTON_DESCRIPTIONS: tuple[KindleButtonDescription, ...] = (
         translation_key="lock_now",
         action="lock_now",
         icon="mdi:lock",
+    ),
+    KindleButtonDescription(
+        key="reboot",
+        translation_key="reboot",
+        action="reboot",
+        icon="mdi:restart",
+        device_class=ButtonDeviceClass.RESTART,
+        entity_category=EntityCategory.CONFIG,
     ),
 )
 

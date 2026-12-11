@@ -131,6 +131,7 @@
       }
     },
     "number": {
+      "frontlight_level": { "name": "Frontlight brightness" },
       "refresh_interval": { "name": "Refresh interval" },
       "sleep_interval": { "name": "Sleep display interval" },
       "lock_timeout": { "name": "Lock timeout" }
@@ -142,7 +143,8 @@
     "button": {
       "refresh": { "name": "Refresh now" },
       "full_refresh": { "name": "Full E-Ink refresh" },
-      "lock_now": { "name": "Lock now" }
+      "lock_now": { "name": "Lock now" },
+      "reboot": { "name": "Restart" }
     }
   }
 }

@@ -21,11 +21,48 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     async_add_entities(
         [
+            KindleFrontlightLevelNumber(coordinator),
             KindleRefreshIntervalNumber(coordinator),
             KindleSleepIntervalNumber(coordinator),
             KindleLockTimeoutNumber(coordinator),
         ]
     )
+
+
+class KindleFrontlightLevelNumber(KindleEntity, NumberEntity):
+    """Direct frontlight brightness slider (0..24) shown under device Controls."""
+
+    _attr_translation_key = "frontlight_level"
+    _attr_native_min_value = 0.0
+    _attr_native_max_value = 24.0
+    _attr_native_step = 1.0
+    _attr_mode = NumberMode.SLIDER
+    _attr_icon = "mdi:brightness-6"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "frontlight_level")
+
+    @property
+    def native_max_value(self) -> float:
+        raw = (self.coordinator.data or {}).get("frontlight_max")
+        try:
+            val = int(raw) if raw is not None else 24
+            return float(max(1, val))
+        except (TypeError, ValueError):
+            return 24.0
+
+    @property
+    def native_value(self) -> float | None:
+        val = (self.coordinator.data or {}).get("frontlight")
+        try:
+            return float(val) if val is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.coordinator.async_send_control(
+            {"action": "set_frontlight", "level": int(round(value))}
+        )
 
 
 class KindleRefreshIntervalNumber(KindleEntity, NumberEntity):
