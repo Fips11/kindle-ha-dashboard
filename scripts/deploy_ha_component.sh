@@ -65,6 +65,7 @@ lines = [
     'TARGET="$BASE/custom_components/kindle_ha_dashboard"',
     'mkdir -p "$TARGET/translations"',
 ]
+TEXT_EXTS = (".py", ".json", ".txt", ".yaml", ".yml", ".md")
 for root, dirs, files in os.walk(comp_dir):
     dirs[:] = [d for d in dirs if d != "__pycache__"]
     for name in sorted(files):
@@ -73,9 +74,13 @@ for root, dirs, files in os.walk(comp_dir):
         full = os.path.join(root, name)
         rel = os.path.relpath(full, comp_dir).replace("\\", "/")
         rel_parent = "/" + os.path.dirname(rel) if "/" in rel else ""
-        with open(full, "r", encoding="utf-8") as fh:
-            txt = fh.read().replace("\r\n", "\n")
-        b64 = base64.b64encode(txt.encode("utf-8")).decode("ascii")
+        if name.lower().endswith(TEXT_EXTS):
+            with open(full, "r", encoding="utf-8") as fh:
+                raw_bytes = fh.read().replace("\r\n", "\n").encode("utf-8")
+        else:
+            with open(full, "rb") as fh:
+                raw_bytes = fh.read()
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
         lines.append(f'mkdir -p "$TARGET{rel_parent}" && printf "%s" "{b64}" | base64 -d > "$TARGET/{rel}"')
 
 lines.append('ls -laR "$TARGET"')

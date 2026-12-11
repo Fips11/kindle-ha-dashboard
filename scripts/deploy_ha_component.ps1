@@ -55,11 +55,17 @@ $lines.Add("if [ -d /config ]; then BASE=/config; elif [ -d /homeassistant ]; th
 $lines.Add('TARGET="$BASE/custom_components/kindle_ha_dashboard"')
 $lines.Add('mkdir -p "$TARGET/translations"')
 
+$textExts = @(".py", ".json", ".txt", ".yaml", ".yml", ".md")
 foreach ($f in $files) {
     $rel = $f.FullName.Substring($LocalCompDir.Length + 1).Replace("\", "/")
-    $raw = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
-    $lf = $raw -replace "`r`n", "`n"
-    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($lf))
+    if ($textExts -contains $f.Extension.ToLowerInvariant()) {
+        $raw = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
+        $lf = $raw -replace "`r`n", "`n"
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($lf)
+    } else {
+        $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+    }
+    $b64 = [Convert]::ToBase64String($bytes)
     $relParent = if ($rel.Contains("/")) { "/" + $rel.Substring(0, $rel.LastIndexOf("/")) } else { "" }
     $lines.Add("mkdir -p `"`$TARGET$relParent`" && printf '%s' '$b64' | base64 -d > `"`$TARGET/$rel`"")
 }

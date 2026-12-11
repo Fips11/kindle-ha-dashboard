@@ -9,6 +9,8 @@ import py_compile
 import tempfile
 import unittest
 
+from PIL import Image
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 COMP_DIR = os.path.join(REPO_ROOT, "custom_components", "kindle_ha_dashboard")
 
@@ -34,6 +36,16 @@ class TestHaCustomComponent(unittest.TestCase):
 
         self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, "LICENSE")))
         self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, ".github", "workflows", "validate.yml")))
+
+    def test_brand_icons(self) -> None:
+        brand_dir = os.path.join(COMP_DIR, "brand")
+        for fname, expected_size in (("icon.png", (256, 256)), ("icon@2x.png", (512, 512))):
+            p = os.path.join(brand_dir, fname)
+            self.assertTrue(os.path.isfile(p), msg=f"Missing brand asset: {p}")
+            with Image.open(p) as im:
+                self.assertEqual(im.format, "PNG")
+                self.assertEqual(im.size, expected_size)
+                self.assertEqual(im.mode, "RGBA")
 
     def test_manifest_and_translations_json(self) -> None:
         manifest_path = os.path.join(COMP_DIR, "manifest.json")
