@@ -112,6 +112,7 @@
     },
     "select": {
       "active_view_select": { "name": "View" },
+      "dashboard_select": { "name": "Dashboard" },
       "lock_mode": {
         "name": "Lock mode",
         "state": {

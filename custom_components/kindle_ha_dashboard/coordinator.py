@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 
+from homeassistant.components.lovelace import LOVELACE_DATA
 from homeassistant.components.network import async_get_source_ip
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ACCESS_TOKEN, CONF_HOST, CONF_PORT
@@ -21,6 +22,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import (
     API_TIMEOUT,
+    DASHBOARD_PATH_RE,
     DEFAULT_DASHBOARD_PATH,
     DEFAULT_PORT,
     DEFAULT_SCAN_INTERVAL,
@@ -33,6 +35,38 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 type KindleConfigEntry = ConfigEntry[KindleCoordinator]
+
+
+def get_ha_dashboards(hass: HomeAssistant) -> list[tuple[str, str]]:
+    """Return available Lovelace dashboards as (url_path, display_label) pairs."""
+    is_de = str(getattr(hass.config, "language", "") or "").lower().startswith("de")
+    default_title = "Übersicht" if is_de else "Overview"
+
+    lovelace_data = hass.data.get(LOVELACE_DATA)
+    raw_dashboards = getattr(lovelace_data, "dashboards", None)
+
+    custom: list[tuple[str, str]] = []
+    has_default = False
+
+    if isinstance(raw_dashboards, dict):
+        for key, dash_obj in raw_dashboards.items():
+            if key is None:
+                has_default = True
+                continue
+            path = str(key).strip()
+            if not path or not DASHBOARD_PATH_RE.fullmatch(path):
+                continue
+            cfg = getattr(dash_obj, "config", None)
+            title = str(cfg.get("title") or "").strip() if isinstance(cfg, dict) else ""
+            label = f"{title} ({path})" if title and title != path else path
+            custom.append((path, label))
+
+    custom.sort(key=lambda item: item[0].lower())
+    result: list[tuple[str, str]] = []
+    if has_default or not custom:
+        result.append(("lovelace", f"{default_title} (lovelace)"))
+    result.extend(custom)
+    return result
 
 
 async def async_resolve_default_ha_url(hass: HomeAssistant, target_host: str = "") -> str:

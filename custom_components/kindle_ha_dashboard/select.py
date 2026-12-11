@@ -7,7 +7,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .coordinator import KindleConfigEntry, KindleCoordinator
+from .coordinator import KindleConfigEntry, KindleCoordinator, get_ha_dashboards
 from .entity import KindleEntity
 
 LOCK_MODE_OPTIONS = ["off", "control", "full"]
@@ -24,6 +24,7 @@ async def async_setup_entry(
     async_add_entities(
         [
             KindleViewSelect(coordinator),
+            KindleDashboardSelect(coordinator),
             KindleLockModeSelect(coordinator),
             KindleLanguageSelect(coordinator),
         ]
@@ -54,6 +55,37 @@ class KindleViewSelect(KindleEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.async_send_control({"action": "set_view", "title": option})
+
+
+class KindleDashboardSelect(KindleEntity, SelectEntity):
+    """Select which Home Assistant Lovelace dashboard the Kindle renders."""
+
+    _attr_translation_key = "dashboard_select"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:view-dashboard-outline"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "dashboard_select")
+
+    @property
+    def options(self) -> list[str]:
+        opts = [path for path, _label in get_ha_dashboards(self.hass)]
+        cur = str((self.coordinator.data or {}).get("ha_dashboard_path") or "").strip()
+        if cur and cur not in opts:
+            opts.append(cur)
+        return opts or ["lovelace"]
+
+    @property
+    def current_option(self) -> str | None:
+        cur = str((self.coordinator.data or {}).get("ha_dashboard_path") or "").strip()
+        if cur:
+            return cur
+        return self.options[0] if self.options else None
+
+    async def async_select_option(self, option: str) -> None:
+        await self.coordinator.async_send_control(
+            {"action": "set_config", "ha_dashboard_path": option}
+        )
 
 
 class KindleLockModeSelect(KindleEntity, SelectEntity):

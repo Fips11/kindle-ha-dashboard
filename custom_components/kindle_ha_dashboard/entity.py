@@ -32,6 +32,6 @@ class KindleEntity(CoordinatorEntity[KindleCoordinator]):
             manufacturer="Amazon / KUAL",
             model=str(data.get("model") or "Kindle"),
             name=str(data.get("name") or "Kindle"),
-            sw_version=str(data.get("sw_version") or "1.2.0"),
+            sw_version=str(data.get("sw_version") or "1.2.1"),
             configuration_url=f"http://{self.coordinator.host}:{self.coordinator.port}/api/status",
         )

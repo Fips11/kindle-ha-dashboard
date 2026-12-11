@@ -57,7 +57,7 @@ class TestHaCustomComponent(unittest.TestCase):
         self.assertEqual(
             manifest.get("zeroconf"), [{"type": "_kindle-ha._tcp.local."}]
         )
-        self.assertEqual(manifest.get("dependencies"), ["network", "zeroconf"])
+        self.assertEqual(manifest.get("dependencies"), ["lovelace", "network", "zeroconf"])
         keys = list(manifest.keys())
         self.assertEqual(keys[:2], ["domain", "name"])
         self.assertEqual(keys[2:], sorted(keys[2:]))

@@ -30,7 +30,12 @@ from .const import (
     normalize_ha_url,
     validate_dashboard_path,
 )
-from .coordinator import KindleCoordinator, async_fetch_kindle_status, async_resolve_default_ha_url
+from .coordinator import (
+    KindleCoordinator,
+    async_fetch_kindle_status,
+    async_resolve_default_ha_url,
+    get_ha_dashboards,
+)
 
 PORT_VALIDATOR = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
 DISCOVERY_SCAN_SECONDS = 1.5
@@ -299,10 +304,20 @@ class KindleDashboardOptionsFlow(OptionsFlow):
         coordinator: KindleCoordinator | None = getattr(self.config_entry, "runtime_data", None)
         target_host = str(self.config_entry.data.get(CONF_HOST, ""))
         suggested_url = await async_resolve_default_ha_url(self.hass, target_host)
-        cur_dash = str(
+        ha_dashboards = get_ha_dashboards(self.hass)
+        known_paths = [path for path, _label in ha_dashboards]
+        kindle_dash = str(
             ((coordinator.data or {}).get("ha_dashboard_path") if coordinator else None)
             or DEFAULT_DASHBOARD_PATH
         )
+        if kindle_dash in known_paths:
+            cur_dash = kindle_dash
+        elif DEFAULT_DASHBOARD_PATH in known_paths:
+            cur_dash = DEFAULT_DASHBOARD_PATH
+        elif known_paths:
+            cur_dash = known_paths[0]
+        else:
+            cur_dash = kindle_dash
 
         if user_input is not None:
             raw_url = str(user_input.get(ATTR_HA_URL, "") or "").strip()
@@ -345,13 +360,26 @@ class KindleDashboardOptionsFlow(OptionsFlow):
             suggested_url = raw_url or suggested_url
             cur_dash = raw_dash or cur_dash
 
+        dash_options: list[selector.SelectOptionDict] = [
+            selector.SelectOptionDict(value=path, label=label)
+            for path, label in ha_dashboards
+        ]
+        if cur_dash and cur_dash not in known_paths:
+            dash_options.append(selector.SelectOptionDict(value=cur_dash, label=cur_dash))
+
         schema = vol.Schema(
             {
                 vol.Required(ATTR_HA_URL, default=suggested_url): str,
                 vol.Required(ATTR_HA_TOKEN, default=""): selector.TextSelector(
                     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
                 ),
-                vol.Required(ATTR_HA_DASHBOARD_PATH, default=cur_dash): str,
+                vol.Required(ATTR_HA_DASHBOARD_PATH, default=cur_dash): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=dash_options,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                        custom_value=True,
+                    )
+                ),
                 vol.Required(ATTR_ACTIVATE, default=True): bool,
             }
         )
