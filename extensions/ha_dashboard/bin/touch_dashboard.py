@@ -4,13 +4,22 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
+import io
+import json
 import math
 import os
+import py_compile
 import queue
+import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -44,6 +53,132 @@ EXIT_SWITCH_TO_INTERACTIVE = 10
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
+
+UPDATE_MAX_FILES = 64
+UPDATE_MAX_UNPACKED_BYTES = 8 * 1024 * 1024
+UPDATE_PROTECTED_FILES = frozenset({"config.sh", "ha_profiles.json", "autostart", ".env", ".env.example"})
+_UPDATE_ALLOWED_FILE_RE = re.compile(
+    r"^(?:config\.xml|menu\.json|bin/[A-Za-z0-9_.-]+\.(?:py|sh)|fonts/[A-Za-z0-9_.-]+\.(?:ttf|otf))$"
+)
+
+
+def validate_and_apply_update_tar(
+    tar_bytes: bytes,
+    target_dir: str,
+    expected_sha256: str = "",
+) -> List[str]:
+    """Validate a gzipped Kindle app update bundle, pre-flight check syntax, and install atomically.
+
+    Never overwrites user configuration (config.sh, ha_profiles.json, autostart).
+    Restores all backed-up files if any write fails midway.
+    """
+    if not tar_bytes:
+        raise ValueError("Empty update archive")
+    actual_sha = hashlib.sha256(tar_bytes).hexdigest()
+    exp = (expected_sha256 or "").strip().lower()
+    if exp:
+        if not re.fullmatch(r"[0-9a-f]{64}", exp):
+            raise ValueError("Invalid SHA-256 header format")
+        if not hmac.compare_digest(actual_sha, exp):
+            raise ValueError("Update archive SHA-256 mismatch")
+
+    staged: Dict[str, bytes] = {}
+    total_size = 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
+            for member in tf.getmembers():
+                if member.isdir():
+                    continue
+                if not member.isfile():
+                    raise ValueError(f"Unsupported archive entry type: {member.name}")
+                rel = member.name.replace("\\", "/")
+                while rel.startswith("./"):
+                    rel = rel[2:]
+                if rel.startswith("/") or ".." in rel.split("/"):
+                    raise ValueError(f"Invalid archive path: {member.name}")
+                if rel in UPDATE_PROTECTED_FILES or os.path.basename(rel) in UPDATE_PROTECTED_FILES:
+                    raise ValueError(f"Refusing to overwrite protected file: {rel}")
+                if not _UPDATE_ALLOWED_FILE_RE.fullmatch(rel):
+                    raise ValueError(f"Disallowed file in update bundle: {rel}")
+                if len(staged) >= UPDATE_MAX_FILES:
+                    raise ValueError("Too many files in update archive")
+                fh = tf.extractfile(member)
+                if fh is None:
+                    raise ValueError(f"Unreadable archive entry: {rel}")
+                data = fh.read(UPDATE_MAX_UNPACKED_BYTES + 1)
+                total_size += len(data)
+                if total_size > UPDATE_MAX_UNPACKED_BYTES:
+                    raise ValueError("Update archive exceeds maximum unpacked size")
+                if rel.endswith(".sh"):
+                    data = data.replace(b"\r\n", b"\n")
+                staged[rel] = data
+    except tarfile.TarError as exc:
+        raise ValueError(f"Invalid tar.gz archive: {exc}") from exc
+
+    if "bin/touch_dashboard.py" not in staged or "bin/dashboard.sh" not in staged:
+        raise ValueError("Update bundle missing required core files (bin/touch_dashboard.py, bin/dashboard.sh)")
+
+    stage_dir = tempfile.mkdtemp(prefix="ha_update_stage_")
+    try:
+        for rel, data in staged.items():
+            sp = os.path.join(stage_dir, *rel.split("/"))
+            os.makedirs(os.path.dirname(sp), exist_ok=True)
+            with open(sp, "wb") as out_f:
+                out_f.write(data)
+            if rel.endswith(".py"):
+                try:
+                    py_compile.compile(sp, cfile=sp + "c", doraise=True)
+                except py_compile.PyCompileError as exc:
+                    raise ValueError(f"Python syntax check failed for {rel}: {exc}") from exc
+            elif rel.endswith(".json"):
+                try:
+                    json.loads(data.decode("utf-8"))
+                except Exception as exc:
+                    raise ValueError(f"Invalid JSON in {rel}: {exc}") from exc
+            elif rel.endswith(".sh") and os.path.exists("/bin/sh"):
+                res = subprocess.run(
+                    ["/bin/sh", "-n", sp],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                if res.returncode != 0:
+                    err = res.stderr.decode("utf-8", errors="ignore").strip()
+                    raise ValueError(f"Shell syntax check failed for {rel}: {err}")
+
+        backups: Dict[str, Optional[bytes]] = {}
+        written: List[str] = []
+        for rel in staged:
+            dest = os.path.join(target_dir, *rel.split("/"))
+            if os.path.exists(dest):
+                with open(dest, "rb") as cur_f:
+                    backups[dest] = cur_f.read()
+            else:
+                backups[dest] = None
+
+        try:
+            for rel, data in staged.items():
+                dest = os.path.join(target_dir, *rel.split("/"))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                common.atomic_write_bytes(dest, data)
+                if rel.endswith(".sh") and os.name != "nt":
+                    os.chmod(dest, 0o755)
+                written.append(dest)
+        except Exception:
+            for dest in reversed(written):
+                prev = backups.get(dest)
+                try:
+                    if prev is None:
+                        if os.path.exists(dest):
+                            os.remove(dest)
+                    else:
+                        common.atomic_write_bytes(dest, prev)
+                except Exception:
+                    pass
+            raise
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+    return sorted(staged.keys())
 
 
 def get_frontlight() -> int:
@@ -128,8 +263,10 @@ class TouchDashboardApp:
         self.grabbed_dev: Any = None
         self.show_controls = str(self.cfg.get("SHOW_CONTROLS", "1")).strip() != "0"
         self.sleep_dashboard_path = str(self.cfg.get("SLEEP_DASHBOARD_PATH", "") or "").strip()
+        self.allow_remote_update = str(self.cfg.get("ALLOW_REMOTE_UPDATE", "0")).strip() == "1"
         self._pending_sleep_handoff = False
         self._pending_reboot = False
+        self._pending_restart = False
         self._pending_pattern_enroll = False
         self.lock_mode = self._normalize_lock_mode(self.cfg.get("LOCK_MODE", "off"))
         try:
@@ -652,6 +789,7 @@ class TouchDashboardApp:
                     "upstart_installed": os.path.exists("/etc/upstart/ha-dashboard.conf"),
                     "show_controls": bool(self.show_controls),
                     "lock_mode": self.lock_mode,
+                    "remote_update_enabled": bool(self.allow_remote_update),
                 },
                 telemetry=telemetry,
                 last_action=self.last_action,
@@ -725,7 +863,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.7.0",
+            "sw_version": "1.8.0",
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,
@@ -757,6 +895,7 @@ class TouchDashboardApp:
             "unlocked": self.is_unlocked(),
             "ui_lang": self.ui_lang,
             "show_controls": bool(self.show_controls),
+            "remote_update_enabled": bool(self.allow_remote_update),
             "ip_filter_mode": self.ip_filter_mode,
             "allowed_ips": list(self.allowed_ips),
             "blocked_ips": list(self.blocked_ips),
@@ -779,7 +918,8 @@ class TouchDashboardApp:
                 os.write(self._wake_w, b"x")
             except OSError:
                 pass
-        if not done.wait(timeout=8.0):
+        wait_sec = 30.0 if str(cmd.get("action") or "") == "apply_update" else 8.0
+        if not done.wait(timeout=wait_sec):
             raise TimeoutError("Control command timed out")
         return box
 
@@ -947,6 +1087,48 @@ class TouchDashboardApp:
                         self.last_action = i18n.t(self.ui_lang, "clients_profile_saved", host=host)
                         redraw = bool(self.clients_screen_active)
                         flash = False
+                elif action == "apply_update":
+                    if not self.allow_remote_update:
+                        box.update(
+                            {
+                                "ok": False,
+                                "status_code": 403,
+                                "error": "Remote update is disabled on Kindle (enable in Menu -> Options -> Remote Update)",
+                            }
+                        )
+                        continue
+                    tar_bytes = cmd.get("tar_bytes")
+                    if not isinstance(tar_bytes, (bytes, bytearray)):
+                        raise ValueError("Missing update archive bytes")
+                    ext_root = os.path.dirname(os.path.abspath(self.cfg_path))
+                    installed_files = validate_and_apply_update_tar(
+                        bytes(tar_bytes),
+                        target_dir=ext_root,
+                        expected_sha256=str(cmd.get("expected_sha256") or ""),
+                    )
+                    target_ver = str(cmd.get("target_version") or "new")
+                    self._pending_restart = True
+                    self.running = False
+                    self.last_action = i18n.t(self.ui_lang, "ha_updating", ver=target_ver)
+                    self.logger.info(
+                        "Applied remote app update (%s, %d files); scheduling clean restart",
+                        target_ver,
+                        len(installed_files),
+                    )
+                    snap = self._refresh_status_snapshot()
+                    box.update(
+                        {
+                            "ok": True,
+                            "action": action,
+                            "version": target_ver,
+                            "files": len(installed_files),
+                            "restarting": True,
+                            "status": snap,
+                        }
+                    )
+                    redraw = False
+                    flash = False
+                    continue
                 else:
                     raise ValueError(f"Unknown action: {action}")
 
@@ -954,7 +1136,11 @@ class TouchDashboardApp:
                 box.update({"ok": True, "action": action, "status": snap})
             except Exception as exc:
                 safe_cmd = {
-                    k: ("***" if "token" in str(k).lower() else v)
+                    k: (
+                        "***"
+                        if "token" in str(k).lower()
+                        else (f"<{len(v)} bytes>" if isinstance(v, (bytes, bytearray)) else v)
+                    )
                     for k, v in cmd.items()
                 }
                 self.logger.warning("API command failed (%s): %s", safe_cmd, exc)
@@ -1066,12 +1252,24 @@ class TouchDashboardApp:
                         stderr=subprocess.DEVNULL,
                     )
                     if rc == 0:
-                        self.last_action = i18n.t(self.ui_lang, "menu_upstart_done")
+                        st_lbl = i18n.t(self.ui_lang, "badge_on" if subcmd == "install" else "badge_off")
+                        self.last_action = i18n.t(self.ui_lang, "menu_upstart_done", state=st_lbl)
                     else:
                         self.last_action = f"Boot service {subcmd}: rc={rc}"
                 except Exception as exc:
                     self.logger.warning("Failed to %s upstart service: %s", subcmd, exc)
                     self.last_action = f"Error: {exc}"
+                return (True, False)
+            if action == "menu_toggle_remote_update":
+                self.allow_remote_update = not self.allow_remote_update
+                val = "1" if self.allow_remote_update else "0"
+                self.cfg["ALLOW_REMOTE_UPDATE"] = val
+                try:
+                    common.update_config_values({"ALLOW_REMOTE_UPDATE": val}, self.cfg_path)
+                except Exception as exc:
+                    self.logger.warning("Failed to save ALLOW_REMOTE_UPDATE: %s", exc)
+                st_lbl = i18n.t(self.ui_lang, "badge_on" if self.allow_remote_update else "badge_off")
+                self.last_action = i18n.t(self.ui_lang, "menu_remote_update_toast", state=st_lbl)
                 return (True, False)
             if action == "menu_enroll_pattern":
                 self._pending_pattern_enroll = True
@@ -1587,7 +1785,12 @@ class TouchDashboardApp:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            if not self._pending_sleep_handoff and not self._pending_reboot and not self._pending_pattern_enroll:
+            if (
+                not self._pending_sleep_handoff
+                and not self._pending_reboot
+                and not self._pending_restart
+                and not self._pending_pattern_enroll
+            ):
                 rc_kual = 1
                 if os.path.exists("/opt/amazon/ebook/booklet/KUALBooklet.jar"):
                     rc_kual = subprocess.call(
@@ -1895,6 +2098,19 @@ class TouchDashboardApp:
                     self.logger.info("Triggered system reboot (%s)", reboot_bin)
                 except Exception as exc:
                     self.logger.warning("Failed to trigger reboot: %s", exc)
+            elif self._pending_restart:
+                dash_sh = os.path.join(common.EXT_DIR, "bin", "dashboard.sh")
+                try:
+                    subprocess.Popen(
+                        ["/bin/sh", dash_sh, "touch"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    self.logger.info("Restarted updated touch dashboard")
+                except Exception as exc:
+                    self.logger.warning("Failed to restart updated dashboard: %s", exc)
             elif self._pending_pattern_enroll:
                 dash_sh = os.path.join(common.EXT_DIR, "bin", "dashboard.sh")
                 try:

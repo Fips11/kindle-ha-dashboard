@@ -145,6 +145,9 @@
       "full_refresh": { "name": "Full E-Ink refresh" },
       "lock_now": { "name": "Lock now" },
       "reboot": { "name": "Restart" }
+    },
+    "update": {
+      "app_update": { "name": "Kindle app" }
     }
   }
 }

@@ -1,0 +1,18 @@
+{
+  "version": "1.8.0",
+  "sha256": "1716627a833070a8550f41a91db57370a80ceabc5940fbbe76c409a034baae26",
+  "size": 59777,
+  "files": [
+    "bin/common.py",
+    "bin/dashboard.sh",
+    "bin/device_server.py",
+    "bin/eink_renderer.py",
+    "bin/ha_client.py",
+    "bin/i18n.py",
+    "bin/install_autostart.sh",
+    "bin/pattern_lock.py",
+    "bin/touch_dashboard.py",
+    "config.xml",
+    "menu.json"
+  ]
+}

@@ -66,8 +66,12 @@ foreach ($f in $files) {
         $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
     }
     $b64 = [Convert]::ToBase64String($bytes)
+    $b64Wrapped = [regex]::Replace($b64, ".{1,76}", "`$&`n").TrimEnd("`n")
     $relParent = if ($rel.Contains("/")) { "/" + $rel.Substring(0, $rel.LastIndexOf("/")) } else { "" }
-    $lines.Add("mkdir -p `"`$TARGET$relParent`" && printf '%s' '$b64' | base64 -d > `"`$TARGET/$rel`"")
+    $lines.Add("mkdir -p `"`$TARGET$relParent`"")
+    $lines.Add("base64 -d <<'__HA_B64_EOF__' > `"`$TARGET/$rel`"")
+    $lines.Add($b64Wrapped)
+    $lines.Add("__HA_B64_EOF__")
 }
 
 $lines.Add('ls -laR "$TARGET"')

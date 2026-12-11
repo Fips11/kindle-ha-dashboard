@@ -151,11 +151,11 @@ You can switch dashboards at any time using the `Dashboard` dropdown entity on t
 
 ### Home Assistant Entities
 
-Once connected, the integration creates one device with 26 entities:
+Once connected, the integration creates one device with 27 entities:
 
 - Controls: `View`, `Dashboard`, `Sleep display dashboard`, `Sleep display mode`, `Frontlight` (on/off and brightness), `Frontlight brightness` (direct `0..24` slider), `Refresh now`, and `Lock now`.
 - Sensors: `Battery` (`%`), `Battery voltage` (`mV`), `Battery current` (`mA`), `Charging`, `Wi-Fi signal`, `Active view`, `Last sync`, `IP address`, `Dashboard active`, and `Pattern lock`.
-- Configuration: `Refresh interval`, `Sleep display interval`, `Display language` (`en`/`de`), `Lock mode`, `Lock timeout`, `Autostart`, `Full E-Ink refresh`, and `Restart` (triggers a clean system reboot on the Kindle).
+- Configuration & Updates: `Refresh interval`, `Sleep display interval`, `Display language` (`en`/`de`), `Lock mode`, `Lock timeout`, `Autostart`, `Full E-Ink refresh`, `Restart` (triggers a clean system reboot on the Kindle), and `Kindle app` (native Home Assistant `Update` entity that pushes the bundled Kindle app update locally over LAN).
 
 ## Sleep Display Mode (2nd Dashboard)
 
@@ -194,7 +194,7 @@ Five wrong attempts trigger a 30-second lockout.
 KUAL only shows a single `HA Dashboard` launch entry. All controls and settings live inside the built-in `Menu` button in the bottom control bar:
 
 - Main menu: return to the dashboard, start `Sleep Display (Low Power)`, run `Update Sleep Display Once` (renders the second dashboard once without entering deep sleep), open `Clients & HA Hosts (IPs)`, open `Options`, or exit completely back to KUAL.
-- Options submenu: toggle language (`EN`/`DE`), bottom control bar, autostart flag, Upstart boot service (`Install`/`Installed`), 3x3 pattern setup/removal, lock mode (`off`/`control`/`full`), or restart the Kindle.
+- Options submenu: toggle language (`EN`/`DE`), bottom control bar, autostart flag, Upstart boot service (`Install`/`Installed`), 3x3 pattern setup/removal, lock mode (`off`/`control`/`full`), `Remote Update` (`ON`/`OFF` opt-in for Home Assistant app pushes), or restart the Kindle.
 - While the in-app menu or Options submenu is open, the local HTTP API (`:8099`), mDNS, and 60-second keepalive remain active so Home Assistant can still read telemetry and switch the Kindle straight back to a dashboard view.
 
 Tap `IPs` in the bottom control bar (or inside `Menu`) to see every IP address that has contacted the Kindle HTTP API (`:8099`) alongside your saved Home Assistant hosts.
@@ -215,10 +215,19 @@ ssh -p 22 root@192.168.1.50 "/mnt/us/extensions/ha_dashboard/bin/dashboard.sh ad
 
 All saved profiles live in `/mnt/us/extensions/ha_dashboard/ha_profiles.json` on the Kindle (never persisted in Home Assistant's options storage). Once a profile is stored, tapping `Use HA` on that IP switches `HA_URL`, `HA_TOKEN`, and the dashboard path in one tap.
 
+## Pushing Kindle App Updates from Home Assistant
+
+Whenever you update this integration in HACS (or copy a new version into `custom_components/kindle_ha_dashboard/`), Home Assistant compares the bundled Kindle extension (`kindle_bundle.tar.gz`) against the Kindle's reported `sw_version` and shows a native `Update` entity (`Kindle app`) whenever a newer version is available.
+
+1. On the Kindle, open `Menu -> Options` and turn on `Remote Update` (`ALLOW_REMOTE_UPDATE=1`, disabled by default).
+2. In Home Assistant, click `Install` on the Kindle's `Kindle app` update entity.
+3. Home Assistant uploads the bundled `.tar.gz` over LAN (`POST /api/update`) with its SHA-256 checksum. The Kindle verifies the checksum, checks Python/JSON/shell syntax in a temporary staging folder, keeps `config.sh`, `ha_profiles.json`, and `autostart` untouched, installs the updated files atomically (rolling back automatically if any write fails), and restarts the dashboard automatically.
+
 ## Security Notes
 
 - `HA_TOKEN` is stored in plain text on the Kindle USB partition (`/mnt/us/extensions/ha_dashboard/config.sh`). Create a dedicated non-admin Home Assistant user and use its token.
-- Do not expose port `8099` to the internet. On shared networks, set an `API_TOKEN` in `config.sh` and enter the same token when adding the integration (`POST /api/control` validates it; `GET /api/status` remains open for discovery).
+- Do not expose port `8099` to the internet. On shared networks, set an `API_TOKEN` in `config.sh` and enter the same token when adding the integration (`POST /api/control` and `POST /api/update` both validate it; `GET /api/status` remains open for discovery).
+- Remote app updates (`POST /api/update`) are disabled by default (`ALLOW_REMOTE_UPDATE=0`) and can only be enabled on the Kindle itself (`Menu -> Options -> Remote Update`) or over SSH. On shared networks, combine `ALLOW_REMOTE_UPDATE=1` with `API_TOKEN` or the `Allowlist` IP filter, or turn it back off after updating.
 - Avoid putting security-critical entities like door locks, alarm panels, or garage doors on the dashboard if the device is accessible to anyone without lock mode enabled.
 - Once setup is complete, disable Telnet (`:23`) and passwordless KOReader SSH (`:2222`) on the Kindle and keep key-based SSH only.
 - As usual with KUAL extensions, scripts under `/mnt/us` execute as `root`. Anyone with physical USB access to the Kindle can modify files there.

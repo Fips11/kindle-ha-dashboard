@@ -16,9 +16,8 @@ import urllib.request
 
 from PIL import Image
 
-BIN_DIR = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "extensions", "ha_dashboard", "bin")
-)
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+BIN_DIR = os.path.join(REPO_ROOT, "extensions", "ha_dashboard", "bin")
 if BIN_DIR not in sys.path:
     sys.path.insert(0, BIN_DIR)
 
@@ -1055,6 +1054,7 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
                         "menu_enroll_pattern",
                         "menu_clear_pattern",
                         "menu_cycle_lock",
+                        "menu_toggle_remote_update",
                         "menu_reboot",
                         "menu_back_main",
                         "menu_close",
@@ -1082,6 +1082,16 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             app.hit_boxes = [("menu_back_main", (100, 100, 300, 200), None)]
             self.assertEqual(app.handle_gesture(150, 150, 150, 150), (True, True))
             self.assertEqual(app.menu_submenu, "main")
+
+            # Toggle Remote Update opt-in (off -> on -> off) and verify config.sh persistence
+            self.assertFalse(app.allow_remote_update)
+            app.hit_boxes = [("menu_toggle_remote_update", (100, 100, 300, 200), None)]
+            self.assertEqual(app.handle_gesture(150, 150, 150, 150), (True, False))
+            self.assertTrue(app.allow_remote_update)
+            self.assertEqual(common.parse_config(cfg_path)["ALLOW_REMOTE_UPDATE"], "1")
+            self.assertEqual(app.handle_gesture(150, 150, 150, 150), (True, False))
+            self.assertFalse(app.allow_remote_update)
+            self.assertEqual(common.parse_config(cfg_path)["ALLOW_REMOTE_UPDATE"], "0")
 
             app.hit_boxes = [("menu_enroll_pattern", (100, 100, 300, 200), None)]
             self.assertEqual(app.handle_gesture(150, 150, 150, 150), (False, False))
@@ -1143,6 +1153,157 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             for hnd in list(app.logger.handlers):
                 hnd.close()
                 app.logger.removeHandler(hnd)
+
+    def test_remote_app_update_endpoint_and_bundle_integrity(self) -> None:
+        import gzip
+        import hashlib
+        import io
+        import tarfile
+        import urllib.error
+        import urllib.request
+
+        scripts_dir = os.path.join(REPO_ROOT, "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import build_bundle  # type: ignore[import-not-found]
+
+        # 1. Bundled archive in custom_components must match manifest.json & extensions/ha_dashboard/
+        comp_dir = os.path.join(REPO_ROOT, "custom_components", "kindle_ha_dashboard")
+        with open(os.path.join(comp_dir, "manifest.json"), encoding="utf-8") as fh:
+            manifest = json.loads(fh.read())
+        with open(os.path.join(comp_dir, "kindle_bundle.json"), encoding="utf-8") as fh:
+            meta = json.loads(fh.read())
+        with open(os.path.join(comp_dir, "kindle_bundle.tar.gz"), "rb") as fh:
+            tar_bytes = fh.read()
+        expected_tar, expected_files = build_bundle.build_bundle_bytes()
+
+        self.assertEqual(meta["version"], manifest["version"])
+        self.assertEqual(meta["sha256"], hashlib.sha256(tar_bytes).hexdigest())
+        self.assertEqual(tar_bytes, expected_tar)
+        self.assertEqual(meta["files"], expected_files)
+        for forbidden in ("config.sh", "ha_profiles.json", "autostart"):
+            self.assertNotIn(forbidden, meta["files"])
+
+        # 2. Verify security rejections on validate_and_apply_update_tar
+        def make_tar(entries: dict) -> bytes:
+            tb = io.BytesIO()
+            with tarfile.open(fileobj=tb, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+                for name, data in entries.items():
+                    info = tarfile.TarInfo(name=name)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+            gb = io.BytesIO()
+            with gzip.GzipFile(filename="", mode="wb", fileobj=gb, mtime=0) as gz:
+                gz.write(tb.getvalue())
+            return gb.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Path traversal rejected
+            bad_trav = make_tar({"../escape.py": b"x=1\n", "bin/touch_dashboard.py": b"x=1\n", "bin/dashboard.sh": b"echo ok\n"})
+            with self.assertRaises(ValueError):
+                touch_dashboard.validate_and_apply_update_tar(bad_trav, tmp)
+
+            # Protected config.sh rejected
+            bad_cfg = make_tar({"config.sh": b"HA_TOKEN=hacked\n", "bin/touch_dashboard.py": b"x=1\n", "bin/dashboard.sh": b"echo ok\n"})
+            with self.assertRaises(ValueError):
+                touch_dashboard.validate_and_apply_update_tar(bad_cfg, tmp)
+
+            # Syntax error in Python rejected before modifying live files
+            bad_py = make_tar({"bin/touch_dashboard.py": b"def broken(:\n", "bin/dashboard.sh": b"echo ok\n"})
+            with self.assertRaises(ValueError):
+                touch_dashboard.validate_and_apply_update_tar(bad_py, tmp)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "bin", "touch_dashboard.py")))
+
+            # SHA-256 mismatch rejected
+            with self.assertRaises(ValueError):
+                touch_dashboard.validate_and_apply_update_tar(tar_bytes, tmp, expected_sha256="0" * 64)
+
+            # 3. End-to-end HTTP POST /api/update with opt-in disabled (403) then enabled (200)
+            cfg_path = os.path.join(tmp, "config.sh")
+            orig_cfg_text = (
+                'HA_URL="http://192.0.2.10:8123"\n'
+                'HA_TOKEN="keep-secret-token"\n'
+                'ALLOW_REMOTE_UPDATE="0"\n'
+                f'LOG_FILE="{os.path.join(tmp, "upd.log")}"\n'
+            )
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(orig_cfg_text)
+            prof_path = os.path.join(tmp, "ha_profiles.json")
+            with open(prof_path, "w", encoding="utf-8") as fh:
+                fh.write('{"192.0.2.10":{"url":"http://192.0.2.10:8123","token":"keep"}}\n')
+
+            app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+            self.assertFalse(app.allow_remote_update)
+
+            def dispatch_sync(cmd: dict) -> dict:
+                done = threading.Event()
+                box: dict = {}
+                app._cmd_queue.put((cmd, done, box))
+                app._process_pending_commands()
+                return box
+
+            srv = device_server.KindleApiServer(
+                host="127.0.0.1",
+                port=0,
+                get_status_cb=app.get_api_status,
+                dispatch_cmd_cb=dispatch_sync,
+                api_token="upd-tok",
+            )
+            srv.start()
+            try:
+                upd_url = f"http://127.0.0.1:{srv.server_port}/api/update"
+
+                # Missing token -> 401
+                req_unauth = urllib.request.Request(upd_url, data=tar_bytes, method="POST")
+                with self.assertRaises(urllib.error.HTTPError) as ctx_401:
+                    urllib.request.urlopen(req_unauth, timeout=5)
+                self.assertEqual(ctx_401.exception.code, 401)
+
+                # Valid token, opt-in OFF -> 403
+                req_disabled = urllib.request.Request(
+                    upd_url,
+                    data=tar_bytes,
+                    method="POST",
+                    headers={
+                        "Authorization": "Bearer upd-tok",
+                        "X-Update-Version": meta["version"],
+                        "X-Update-Sha256": meta["sha256"],
+                    },
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_403:
+                    urllib.request.urlopen(req_disabled, timeout=5)
+                self.assertEqual(ctx_403.exception.code, 403)
+
+                # Enable opt-in -> 200, installs files, triggers restart, preserves config.sh & ha_profiles.json
+                app.allow_remote_update = True
+                req_ok = urllib.request.Request(
+                    upd_url,
+                    data=tar_bytes,
+                    method="POST",
+                    headers={
+                        "Authorization": "Bearer upd-tok",
+                        "X-Update-Version": meta["version"],
+                        "X-Update-Sha256": meta["sha256"],
+                    },
+                )
+                with urllib.request.urlopen(req_ok, timeout=10) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(body.get("ok"))
+                self.assertTrue(body.get("restarting"))
+                self.assertEqual(body.get("files"), len(expected_files))
+                self.assertTrue(app._pending_restart)
+                self.assertFalse(app.running)
+                self.assertTrue(os.path.exists(os.path.join(tmp, "bin", "touch_dashboard.py")))
+                with open(cfg_path, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), orig_cfg_text)
+                with open(prof_path, encoding="utf-8") as fh:
+                    self.assertIn("keep", fh.read())
+            finally:
+                srv.stop()
+                for hnd in list(app.logger.handlers):
+                    hnd.close()
+                    app.logger.removeHandler(hnd)
 
 
 if __name__ == "__main__":

@@ -81,7 +81,11 @@ for root, dirs, files in os.walk(comp_dir):
             with open(full, "rb") as fh:
                 raw_bytes = fh.read()
         b64 = base64.b64encode(raw_bytes).decode("ascii")
-        lines.append(f'mkdir -p "$TARGET{rel_parent}" && printf "%s" "{b64}" | base64 -d > "$TARGET/{rel}"')
+        b64_wrapped = "\n".join(b64[i : i + 76] for i in range(0, len(b64), 76))
+        lines.append(f'mkdir -p "$TARGET{rel_parent}"')
+        lines.append(f"base64 -d <<'__HA_B64_EOF__' > \"$TARGET/{rel}\"")
+        lines.append(b64_wrapped)
+        lines.append("__HA_B64_EOF__")
 
 lines.append('ls -laR "$TARGET"')
 print("\n".join(lines))

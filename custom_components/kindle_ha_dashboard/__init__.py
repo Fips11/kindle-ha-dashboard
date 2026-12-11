@@ -29,6 +29,7 @@ PLATFORMS: list[Platform] = [
     Platform.NUMBER,
     Platform.SWITCH,
     Platform.BUTTON,
+    Platform.UPDATE,
 ]
 
 SERVICE_PUSH_HA_PROFILE_SCHEMA = vol.Schema(

@@ -35,6 +35,8 @@ FRONTLIGHT_LEVEL=""
 API_PORT=8099
 API_TOKEN=""
 MDNS_ENABLED=1
+# Allow Home Assistant to push app updates over POST /api/update (0 = off, 1 = on; toggle in Menu -> Options)
+ALLOW_REMOTE_UPDATE=0
 # Client IP filter: blacklist (allow all except blocked) | allowlist (approved IPs only)
 IP_FILTER_MODE="blacklist"
 ALLOWED_IPS=""

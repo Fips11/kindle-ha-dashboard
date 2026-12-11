@@ -257,3 +257,50 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "activate": bool(activate),
             }
         )
+
+    async def async_push_app_update(
+        self,
+        bundle_bytes: bytes,
+        sha256_hex: str,
+        version: str,
+    ) -> dict[str, Any]:
+        """Push a gzipped Kindle extension archive to POST /api/update."""
+        session = async_get_clientsession(self.hass)
+        url = f"http://{self.host}:{self.port}/api/update"
+        headers: dict[str, str] = {
+            "Content-Type": "application/gzip",
+            "X-Update-Version": str(version or "").strip(),
+        }
+        if sha256_hex:
+            headers["X-Update-Sha256"] = str(sha256_hex).strip().lower()
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+
+        try:
+            async with (
+                asyncio.timeout(45),
+                session.post(url, data=bundle_bytes, headers=headers) as resp,
+            ):
+                if resp.status == 401:
+                    raise HomeAssistantError("Unauthorized: check Kindle API_TOKEN")
+                if resp.status == 403:
+                    body_err: dict[str, Any] = {}
+                    try:
+                        body_err = await resp.json(content_type=None)
+                    except Exception:
+                        pass
+                    msg = str(body_err.get("error") or "").strip()
+                    raise HomeAssistantError(
+                        msg
+                        or "Forbidden: remote update is disabled or this Home Assistant IP is blocked on the Kindle"
+                    )
+                resp.raise_for_status()
+                res = await resp.json(content_type=None)
+        except HomeAssistantError:
+            raise
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise HomeAssistantError(f"Kindle app update upload failed: {err}") from err
+
+        if not isinstance(res, dict) or not res.get("ok"):
+            raise HomeAssistantError(f"Kindle rejected update: {res}")
+        return res

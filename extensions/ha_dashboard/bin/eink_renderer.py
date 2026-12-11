@@ -1032,7 +1032,7 @@ class EinkDashboardRenderer:
                 ("menu_close", i18n.t(self.lang, "btn_back"), 232),
             ]
         else:
-            # Options submenu: 2x4 grid of less frequently used settings & system tools
+            # Options submenu: 2x4 grid of settings + full-width Restart Kindle button
             on_txt = i18n.t(self.lang, "badge_on")
             off_txt = i18n.t(self.lang, "badge_off")
             upstart_lbl = i18n.t(
@@ -1054,11 +1054,19 @@ class EinkDashboardRenderer:
                 ("menu_enroll_pattern", i18n.t(self.lang, "menu_set_pattern"), 255),
                 ("menu_clear_pattern", i18n.t(self.lang, "menu_clear_pattern"), 255),
                 ("menu_cycle_lock", i18n.t(self.lang, "menu_lock", mode=info.get("lock_mode") or "off"), 255),
-                ("menu_reboot", i18n.t(self.lang, "menu_reboot"), 240),
+                (
+                    "menu_toggle_remote_update",
+                    i18n.t(
+                        self.lang,
+                        "menu_remote_update",
+                        state=on_txt if info.get("remote_update_enabled") else off_txt,
+                    ),
+                    255,
+                ),
             ]
-            oy = self._sy(146)
-            opt_h = self._sy(112)
-            opt_gap = self._sy(16)
+            oy = self._sy(140)
+            opt_h = self._sy(92)
+            opt_gap = self._sy(12)
             for idx_o, (bid, blbl, bg) in enumerate(opt_items):
                 row = idx_o // 2
                 col = idx_o % 2
@@ -1069,10 +1077,19 @@ class EinkDashboardRenderer:
                 draw.rectangle([bx0, by0_o, bx1, by1_o], fill=bg, outline=0, width=bw2)
                 lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(18))
                 lw = draw.textlength(lbl_fit, font=self.f_ctrl)
-                draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0_o + self._sy(43)), lbl_fit, font=self.f_ctrl, fill=0)
+                draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0_o + self._sy(34)), lbl_fit, font=self.f_ctrl, fill=0)
                 hit_boxes.append((bid, (bx0, by0_o, bx1, by1_o), None))
 
-            ay0, ay1 = self._sy(672), self._sy(724)
+            # Full-width Restart Kindle button
+            ry0, ry1 = self._sy(558), self._sy(638)
+            draw.rectangle([margin_outer, ry0, self.width - margin_outer, ry1], fill=240, outline=0, width=bw2)
+            reb_lbl = i18n.t(self.lang, "menu_reboot")
+            reb_fit = truncate_px(draw, reb_lbl, self.f_ctrl, self.width - 2 * margin_outer - self._sx(24))
+            rlw = draw.textlength(reb_fit, font=self.f_ctrl)
+            draw.text(((self.width - rlw) / 2, ry0 + self._sy(28)), reb_fit, font=self.f_ctrl, fill=0)
+            hit_boxes.append(("menu_reboot", (margin_outer, ry0, self.width - margin_outer, ry1), None))
+
+            ay0, ay1 = self._sy(662), self._sy(712)
             bottom_buttons = [
                 ("menu_back_main", i18n.t(self.lang, "menu_back_main"), 255),
                 ("menu_close", i18n.t(self.lang, "btn_back"), 232),

@@ -191,7 +191,7 @@ class MdnsAnnouncer:
         device_id: str,
         mac: str,
         model: str = "Kindle Paperwhite 2",
-        sw_version: str = "1.7.0",
+        sw_version: str = "1.8.0",
     ) -> None:
         self.ip = ip
         self.port = int(port)
@@ -409,7 +409,7 @@ class KindleApiServer:
 
         class _Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
-            timeout = 5.0
+            timeout = 15.0
 
             def log_message(self, fmt: str, *args: Any) -> None:
                 logger.debug("API %s - " + fmt, self.address_string(), *args)
@@ -427,7 +427,7 @@ class KindleApiServer:
                 self.wfile.write(body)
 
             def _drain_body(self, length: int) -> None:
-                if 0 < length <= 16384:
+                if 0 < length <= 2 * 1024 * 1024:
                     try:
                         self.rfile.read(length)
                     except Exception:
@@ -472,13 +472,37 @@ class KindleApiServer:
                     self._drain_body(length)
                     self._send_json(403, {"error": "forbidden_ip", "ip": client_ip})
                     return
-                if req_path != "/api/control":
+                if req_path not in ("/api/control", "/api/update"):
                     self._send_json(404, {"error": "not_found"})
                     return
                 if not self._check_auth():
                     self._drain_body(length)
                     self._send_json(401, {"error": "unauthorized"})
                     return
+
+                if req_path == "/api/update":
+                    max_update_bytes = 2 * 1024 * 1024
+                    if length <= 0 or length > max_update_bytes:
+                        self._send_json(400, {"error": "invalid_payload_size"})
+                        return
+                    raw = self.rfile.read(length)
+                    cmd = {
+                        "action": "apply_update",
+                        "tar_bytes": raw,
+                        "expected_sha256": (self.headers.get("X-Update-Sha256") or "").strip().lower(),
+                        "target_version": (self.headers.get("X-Update-Version") or "").strip(),
+                    }
+                    try:
+                        result = parent.dispatch_cmd_cb(cmd)
+                        code = int(result.get("status_code") or (200 if result.get("ok", True) else 400))
+                        self._send_json(code, result)
+                    except TimeoutError:
+                        self._send_json(504, {"error": "update_timeout"})
+                    except Exception as exc:
+                        logger.warning("POST /api/update error: %s", exc)
+                        self._send_json(500, {"error": str(exc)})
+                    return
+
                 if length <= 0 or length > 16384:
                     self._send_json(400, {"error": "invalid_payload_size"})
                     return
@@ -495,7 +519,7 @@ class KindleApiServer:
 
                 try:
                     result = parent.dispatch_cmd_cb(cmd)
-                    code = 200 if result.get("ok", True) else 400
+                    code = int(result.get("status_code") or (200 if result.get("ok", True) else 400))
                     self._send_json(code, result)
                 except TimeoutError:
                     self._send_json(504, {"error": "command_timeout"})
