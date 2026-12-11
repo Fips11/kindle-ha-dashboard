@@ -46,7 +46,7 @@ PORT="${PORT:-22}"
 USER_NAME="${USER_NAME:-root}"
 
 if [[ -z "$HA_HOST" ]]; then
-  echo "Bitte --host <HA-IP> angeben oder HA_SSH_HOST in .env hinterlegen." >&2
+  echo "Please pass --host <HA-IP> or set HA_SSH_HOST in .env." >&2
   exit 2
 fi
 

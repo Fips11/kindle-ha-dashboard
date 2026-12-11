@@ -36,7 +36,7 @@ if (Test-Path $repoEnvPath) {
 
 if (-not $HaHost) { $HaHost = $repoEnv["HA_SSH_HOST"] }
 if (-not $HaHost) {
-    throw "Bitte -HaHost <HA-IP/Hostname> angeben oder HA_SSH_HOST in .env hinterlegen."
+    throw "Please specify -HaHost <HA-IP/Hostname> or set HA_SSH_HOST in .env."
 }
 if ($Port -le 0) {
     $Port = if ($repoEnv["HA_SSH_PORT"] -match "^\d+$") { [int]$repoEnv["HA_SSH_PORT"] } else { 22 }

@@ -24,8 +24,10 @@ FONT_REG = "/mnt/us/koreader/fonts/noto/NotoSans-Regular.ttf"
 DASHBOARD_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 LOCK_MODES = ("off", "control", "full")
 LOCK_HASH_RE = re.compile(r"^(|sha256\$[0-9a-f]{16}\$[0-9a-f]{64})$")
+SUPPORTED_LANGS = ("en", "de")
 
 DEFAULT_CONFIG: Dict[str, str] = {
+    "UI_LANG": "en",
     "HA_URL": DEFAULT_HA_URL,
     "HA_PROBE_URL": f"{DEFAULT_HA_URL}/",
     "HA_TOKEN": "",
@@ -105,7 +107,7 @@ def parse_config(
                     cfg[key] = val
     except Exception as exc:
         logging.getLogger("ha_dashboard.common").warning(
-            "Konnte Konfiguration '%s' nicht lesen: %s", cfg_path, exc
+            "Failed to read configuration '%s': %s", cfg_path, exc
         )
 
     if not cfg.get("HA_URL") and cfg.get("HA_PROBE_URL"):
@@ -162,7 +164,7 @@ def validate_dashboard_path(path: str) -> str:
     clean = str(path or "").strip()
     if not DASHBOARD_PATH_RE.fullmatch(clean):
         raise ValueError(
-            "Ungültiger Dashboard-Pfad (erlaubt: 1-64 Zeichen A-Z, a-z, 0-9, _, -)"
+            "Invalid dashboard path (allowed: 1-64 characters A-Z, a-z, 0-9, _, -)"
         )
     return clean
 
@@ -171,7 +173,15 @@ def validate_lock_mode(mode: str) -> str:
     """Validate pattern lock mode (off | control | full)."""
     clean = str(mode or "").strip().lower()
     if clean not in LOCK_MODES:
-        raise ValueError(f"Ungültiger Sperrmodus '{mode}' (erlaubt: off, control, full)")
+        raise ValueError(f"Invalid lock mode '{mode}' (allowed: off, control, full)")
+    return clean
+
+
+def validate_ui_lang(lang: str) -> str:
+    """Validate UI display language (en | de)."""
+    clean = str(lang or "").strip().lower()
+    if clean not in SUPPORTED_LANGS:
+        raise ValueError(f"Invalid UI language '{lang}' (allowed: en, de)")
     return clean
 
 
@@ -179,14 +189,16 @@ def _format_shell_assignment(key: str, val: str, int_keys: set[str]) -> str:
     """Format a safe POSIX /bin/sh assignment using single quotes for non-integers."""
     val_str = str(val)
     if any(ch in val_str for ch in ("\r", "\n", "\x00")):
-        raise ValueError(f"Ungültige Steuerzeichen in Konfigurationswert für {key}")
+        raise ValueError(f"Invalid control character in config value for {key}")
     if key == "HA_DASHBOARD_PATH":
         val_str = validate_dashboard_path(val_str)
     elif key == "LOCK_MODE":
         val_str = validate_lock_mode(val_str)
+    elif key == "UI_LANG":
+        val_str = validate_ui_lang(val_str)
     elif key == "LOCK_PATTERN_HASH":
         if not LOCK_HASH_RE.fullmatch(val_str):
-            raise ValueError("Ungültiges Format für LOCK_PATTERN_HASH")
+            raise ValueError("Invalid format for LOCK_PATTERN_HASH")
     if key in int_keys and val_str.isdigit():
         return f"{key}={val_str}"
     escaped = val_str.replace("'", "'\"'\"'")

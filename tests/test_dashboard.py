@@ -26,6 +26,7 @@ import common  # noqa: E402
 import device_server  # noqa: E402
 import eink_renderer  # noqa: E402
 import ha_client  # noqa: E402
+import i18n  # noqa: E402
 import pattern_lock  # noqa: E402
 import touch_dashboard  # noqa: E402
 
@@ -253,10 +254,17 @@ class TestEinkRenderer(unittest.TestCase):
     def test_format_num_and_state(self) -> None:
         self.assertEqual(eink_renderer.format_num(21.4, "°C"), "21.4 °C")
         self.assertEqual(eink_renderer.format_num(2.5, "kW"), "2.5 kW")
-        self.assertEqual(eink_renderer.format_state("light.flur", {"state": "on", "attributes": {}}), "AN")
+        self.assertEqual(eink_renderer.format_state("light.flur", {"state": "on", "attributes": {}}), "ON")
+        self.assertEqual(eink_renderer.format_state("light.flur", {"state": "on", "attributes": {}}, lang="de"), "AN")
         self.assertEqual(
             eink_renderer.format_state(
                 "weather.home", {"state": "cloudy", "attributes": {"temperature": 7.42}}
+            ),
+            "Cloudy · 7.4 °C",
+        )
+        self.assertEqual(
+            eink_renderer.format_state(
+                "weather.home", {"state": "cloudy", "attributes": {"temperature": 7.42}}, lang="de"
             ),
             "Bewölkt · 7.4 °C",
         )
@@ -496,7 +504,7 @@ class TestPatternLock(unittest.TestCase):
             for i in range(5):
                 app._handle_lock_release(0, 0, [1, 4, 7, 8])
             self.assertGreater(app.lockout_until, time.time())
-            self.assertIn("30s Sperre", app.lock_feedback_msg)
+            self.assertIn("30s lockout", app.lock_feedback_msg)
 
             # Clear lockout, unlock with valid pattern -> executes pending climate toast
             app.lockout_until = 0.0
@@ -504,7 +512,49 @@ class TestPatternLock(unittest.TestCase):
             self.assertTrue(redraw and flash)
             self.assertFalse(app.lock_screen_active)
             self.assertTrue(app.is_unlocked())
-            self.assertIn("Heizung:", app.last_action)
+            self.assertIn("Climate:", app.last_action)
+
+            for hnd in list(app.logger.handlers):
+                hnd.close()
+                app.logger.removeHandler(hnd)
+
+    def test_language_selection_en_de_and_validation(self) -> None:
+        self.assertEqual(i18n.normalize_lang("DE"), "de")
+        self.assertEqual(i18n.normalize_lang("fr"), "en")
+        self.assertEqual(common.validate_ui_lang("EN"), "en")
+        with self.assertRaises(ValueError):
+            common.validate_ui_lang("fr")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.sh")
+            log_path = os.path.join(tmp, "test.log")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(f'LOG_FILE="{log_path}"\nUI_LANG="en"\n')
+
+            app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+            app.views = [{"title": "Overview", "cards": []}]
+            self.assertEqual(app.ui_lang, "en")
+            self.assertEqual(app.renderer.lang, "en")
+
+            done = threading.Event()
+            box: dict = {}
+            app._cmd_queue.put(({"action": "set_config", "ui_lang": "de"}, done, box))
+            redraw, flash, _reset = app._process_pending_commands()
+            self.assertTrue(done.is_set())
+            self.assertTrue(box.get("ok"))
+            self.assertTrue(redraw and flash)
+            self.assertEqual(app.ui_lang, "de")
+            self.assertEqual(app.renderer.lang, "de")
+            self.assertEqual(box["status"]["ui_lang"], "de")
+            self.assertEqual(common.parse_config(cfg_path)["UI_LANG"], "de")
+
+            done_bad = threading.Event()
+            box_bad: dict = {}
+            app._cmd_queue.put(({"action": "set_config", "ui_lang": "fr"}, done_bad, box_bad))
+            app._process_pending_commands()
+            self.assertTrue(done_bad.is_set())
+            self.assertFalse(box_bad.get("ok"))
+            self.assertEqual(app.ui_lang, "de")
 
             for hnd in list(app.logger.handlers):
                 hnd.close()

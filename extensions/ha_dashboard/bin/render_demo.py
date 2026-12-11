@@ -18,20 +18,21 @@ if BIN_DIR not in sys.path:
 
 import common  # noqa: E402
 import ha_client  # noqa: E402
+import i18n  # noqa: E402
 
 
-def get_wlan_ip(iface: str) -> str:
+def get_wlan_ip(iface: str, lang: str = i18n.DEFAULT_LANG) -> str:
     """Parse IPv4 address for iface from ifconfig."""
     out = common.run_cmd(["/sbin/ifconfig", iface]) or common.run_cmd(["ifconfig", iface])
     m = re.search(r"inet addr:([0-9.]+)", out)
-    return m.group(1) if m else "getrennt"
+    return m.group(1) if m else i18n.t(lang, "disconnected")
 
 
-def get_uptime_short() -> str:
+def get_uptime_short(lang: str = i18n.DEFAULT_LANG) -> str:
     """Return short uptime string."""
     out = common.run_cmd(["uptime"])
     m = re.search(r"up\s+(.+?),\s+\d+\s+user", out)
-    return m.group(1).strip() if m else (out or "unbekannt")
+    return m.group(1).strip() if m else (out or i18n.t(lang, "unknown_word"))
 
 
 def draw_card(
@@ -63,6 +64,7 @@ def draw_card(
 def main() -> None:
     out_path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/ha_dashboard_demo.png"
     cfg = common.parse_config()
+    lang = i18n.normalize_lang(cfg.get("UI_LANG", i18n.DEFAULT_LANG))
     disp = common.detect_display_info(cfg=cfg)
     width = int(disp["width"])
     height = int(disp["height"])
@@ -85,13 +87,13 @@ def main() -> None:
     fl_max = cfg.get("FRONTLIGHT_MAX", "24") or "24"
     wifi_sig = common.run_cmd(["lipc-get-prop", "com.lab126.wifid", "signalStrength"]) or "?"
     iface = common.detect_wlan_iface()
-    wlan_ip = get_wlan_ip(iface)
-    up_str = get_uptime_short()
+    wlan_ip = get_wlan_ip(iface, lang=lang)
+    up_str = get_uptime_short(lang=lang)
     ha_status = ha_client.probe_http(cfg["HA_PROBE_URL"], timeout=2.0)
 
     now_time = time.strftime("%H:%M")
-    now_date = time.strftime("%d.%m.%Y")
-    now_full = time.strftime("%d.%m.%Y %H:%M:%S")
+    now_date = time.strftime(i18n.t(lang, "date_fmt"))
+    now_full = time.strftime(i18n.t(lang, "datetime_fmt"))
 
     img = Image.new("L", (width, height), 255)
     draw = ImageDraw.Draw(img)
@@ -109,52 +111,52 @@ def main() -> None:
     # Header block
     draw.rectangle([sx(28), sy(28), width - sx(28), sy(152)], fill=0)
     draw.text((sx(48), sy(48)), f"{dev_label} · E-Ink Dashboard", font=f_h1, fill=255)
-    draw.text((sx(48), sy(96)), f"KUAL Client-Testmodus ({width}×{height} Graustufen)", font=f_sub, fill=220)
+    draw.text((sx(48), sy(96)), i18n.t(lang, "demo_sub", width=width, height=height), font=f_sub, fill=220)
     draw.text((width - sx(178), sy(44)), now_time, font=f_clock, fill=255)
     draw.text((width - sx(170), sy(104)), now_date, font=f_sub, fill=220)
 
-    # Card 1: System & Akku
+    # Card 1: System & Battery
     draw_card(
         draw,
         sx(28), sy(178), width - sx(28), sy(412),
-        "1. System & Akku (Live-Telemetrie)",
+        i18n.t(lang, "demo_card1_title"),
         [
-            ("Akkustand:", f"{batt_pct} ({batt_mv}, {batt_ma})"),
+            (i18n.t(lang, "demo_batt"), f"{batt_pct} ({batt_mv}, {batt_ma})"),
             ("Frontlight:", f"{fl_val} / {fl_max}"),
-            ("Laufzeit (Uptime):", up_str),
-            ("Display / Client:", f"{width}×{height} Y8 · FBInk + Python 3"),
+            (i18n.t(lang, "demo_uptime"), up_str),
+            (i18n.t(lang, "demo_display"), f"{width}×{height} Y8 · FBInk + Python 3"),
         ],
         f_card, f_label, f_val, sx, sy,
     )
 
-    # Card 2: Netzwerk & Home Assistant
+    # Card 2: Network & Home Assistant
     draw_card(
         draw,
         sx(28), sy(436), width - sx(28), sy(670),
-        "2. Netzwerk & Home Assistant",
+        i18n.t(lang, "demo_card2_title"),
         [
-            (f"WLAN-IP ({iface}):", f"{wlan_ip} (Signal {wifi_sig})"),
-            ("HA-Probe-Ziel:", cfg["HA_PROBE_URL"] or "nicht gesetzt"),
-            ("HA-Status:", ha_status),
-            ("ETag / 304-Cache:", "Aktiv (vermeidet unnötigen E-Ink-Flash)"),
+            (i18n.t(lang, "demo_wifi_ip", iface=iface), f"{wlan_ip} (Signal {wifi_sig})"),
+            (i18n.t(lang, "demo_probe"), cfg["HA_PROBE_URL"] or i18n.t(lang, "demo_not_set")),
+            (i18n.t(lang, "demo_ha_status"), ha_status),
+            (i18n.t(lang, "demo_etag"), i18n.t(lang, "demo_etag_val")),
         ],
         f_card, f_label, f_val, sx, sy,
     )
 
-    # Card 3: Dashboard-Konfiguration
+    # Card 3: Dashboard Configuration
     dash_url = cfg["DASHBOARD_URL"]
-    url_label = dash_url if dash_url else "Noch nicht gesetzt (Demo aktiv)"
+    url_label = dash_url if dash_url else i18n.t(lang, "demo_url_unset")
     if len(url_label) > 38:
         url_label = url_label[:35] + "..."
     draw_card(
         draw,
         sx(28), sy(694), width - sx(28), sy(928),
-        "3. Client-Konfiguration (config.sh)",
+        i18n.t(lang, "demo_card3_title"),
         [
             ("DASHBOARD_URL:", url_label),
-            ("Intervall / Modus:", f"{cfg['REFRESH_INTERVAL_SEC']} s · SLEEP_MODE={cfg['SLEEP_MODE']}"),
-            ("Nächster Schritt:", "Touch-Dashboard in KUAL starten"),
-            ("Bedienung (KUAL):", "KUAL -> HA Dashboard -> Start / Stop"),
+            (i18n.t(lang, "demo_interval_mode"), f"{cfg['REFRESH_INTERVAL_SEC']} s · SLEEP_MODE={cfg['SLEEP_MODE']}"),
+            (i18n.t(lang, "demo_next_step"), i18n.t(lang, "demo_next_step_val")),
+            (i18n.t(lang, "demo_kual"), "KUAL -> HA Dashboard -> Start / Stop"),
         ],
         f_card, f_label, f_val, sx, sy,
     )
@@ -163,7 +165,7 @@ def main() -> None:
     draw.line([(sx(28), sy(954)), (width - sx(28), sy(954))], fill=120, width=2)
     draw.text(
         (sx(32), sy(968)),
-        f"Aktualisiert: {now_full}   ·   Zurück zu KOReader/Kindle: Tippen oder KUAL",
+        i18n.t(lang, "demo_footer", now=now_full),
         font=f_small,
         fill=60,
     )

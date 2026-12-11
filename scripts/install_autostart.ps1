@@ -28,7 +28,7 @@ if (Test-Path $repoEnvPath) {
 
 if (-not $KindleHost) { $KindleHost = $repoEnv["KINDLE_HOST"] }
 if (-not $KindleHost) {
-    throw "Bitte -KindleHost <IP/Hostname> angeben oder KINDLE_HOST in .env hinterlegen."
+    throw "Please specify -KindleHost <IP/Hostname> or set KINDLE_HOST in .env."
 }
 if ($Port -le 0) {
     $Port = if ($repoEnv["KINDLE_PORT"] -match "^\d+$") { [int]$repoEnv["KINDLE_PORT"] } else { 22 }

@@ -50,7 +50,7 @@ $repoEnv = Read-DotEnvFile $repoEnvPath
 
 if (-not $KindleHost) { $KindleHost = $repoEnv["KINDLE_HOST"] }
 if (-not $KindleHost) {
-    throw "Bitte -KindleHost <IP/Hostname> angeben oder KINDLE_HOST in .env hinterlegen."
+    throw "Please specify -KindleHost <IP/Hostname> or set KINDLE_HOST in .env."
 }
 if ($Port -le 0) {
     $Port = if ($repoEnv["KINDLE_PORT"] -match "^\d+$") { [int]$repoEnv["KINDLE_PORT"] } else { 22 }
@@ -74,7 +74,7 @@ $resolvedToken = if ($haEnv["HOMEASSISTANT_TOKEN"]) { $haEnv["HOMEASSISTANT_TOKE
 if ($HaUrl) { $resolvedUrl = $HaUrl.Trim().TrimEnd("/") }
 if ($HaToken) { $resolvedToken = $HaToken.Trim() }
 if ($DashboardPath -and ($DashboardPath -notmatch "^[A-Za-z0-9_-]{1,64}$")) {
-    throw "Ungültiger -DashboardPath (erlaubt: 1-64 Zeichen A-Z, a-z, 0-9, _, -)."
+    throw "Invalid -DashboardPath (allowed: 1-64 chars A-Z, a-z, 0-9, _, -)."
 }
 
 $files = Get-ChildItem -Path $LocalExtDir -Recurse -File | Where-Object {

@@ -130,7 +130,7 @@ def _load_cached_lovelace(cache_path: str = LOVELACE_CACHE) -> Optional[Dict[str
             data = json.load(fh)
         return data if isinstance(data, dict) else None
     except Exception as exc:
-        logger.warning("Lovelace-Cache '%s' unlesbar: %s", cache_path, exc)
+        logger.warning("Lovelace cache '%s' unreadable: %s", cache_path, exc)
         return None
 
 
@@ -205,12 +205,12 @@ def fetch_lovelace_config(
                 try:
                     common.atomic_write_text(cache_path, json.dumps(cfg))
                 except Exception as exc:
-                    logger.warning("Konnte Lovelace-Cache '%s' nicht speichern: %s", cache_path, exc)
+                    logger.warning("Failed to write Lovelace cache '%s': %s", cache_path, exc)
                 return cfg
     except Exception as exc:
         cached = _load_cached_lovelace(cache_path)
         if cached is not None:
-            logger.warning("Lovelace-WS fehlgeschlagen (%s) — nutze lokalen Cache", exc)
+            logger.warning("Lovelace WS failed (%s) - using cached config", exc)
             return cached
         raise
     finally:
@@ -233,14 +233,14 @@ def _auth_headers(token: str) -> Dict[str, str]:
 def probe_http(url: str, timeout: float = 2.0) -> str:
     """Check whether an HTTP(S) endpoint responds cleanly using certifi CA bundle."""
     if not url:
-        return "nicht konfiguriert"
+        return "not configured"
     t0 = time.time()
     try:
         resp = _SESSION.get(url, timeout=timeout)
         ms = int((time.time() - t0) * 1000)
-        return f"Erreichbar (HTTP {resp.status_code}, {ms} ms)"
+        return f"Reachable (HTTP {resp.status_code}, {ms} ms)"
     except Exception as exc:
-        return f"Nicht erreichbar ({type(exc).__name__})"
+        return f"Unreachable ({type(exc).__name__})"
 
 
 def fetch_states(base_url: str, token: str, timeout: float = 5.0) -> Dict[str, Dict[str, Any]]:

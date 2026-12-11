@@ -66,7 +66,7 @@ if ($targetRoot) {
 }
 
 if (-not $targetRoot -or -not (Test-Path $targetRoot)) {
-    throw "Kein Kindle-USB-Laufwerk gefunden. Bitte Kindle im USB-Massenspeicher-Modus verbinden oder -KindleDrive <Pfad> angeben."
+    throw "No Kindle USB drive found. Connect the Kindle in USB Mass Storage mode or pass -KindleDrive <Path>."
 }
 
 $repoEnvPath = Join-Path $ProjectRoot ".env"
@@ -87,13 +87,13 @@ if ($HaUrl) { $resolvedUrl = $HaUrl.Trim().TrimEnd("/") }
 if ($HaToken) { $resolvedToken = $HaToken.Trim() }
 
 if (-not $resolvedUrl -and -not $NonInteractive) {
-    $resolvedUrl = (Read-Host "Home Assistant URL (z. B. http://homeassistant.local:8123)").Trim().TrimEnd("/")
+    $resolvedUrl = (Read-Host "Home Assistant URL (e.g. http://homeassistant.local:8123)").Trim().TrimEnd("/")
 }
 if (-not $resolvedToken -and -not $NonInteractive) {
     $resolvedToken = (Read-Host "Home Assistant Long-Lived Access Token").Trim()
 }
 if ($DashboardPath -and ($DashboardPath -notmatch "^[A-Za-z0-9_-]{1,64}$")) {
-    throw "Ungültiger -DashboardPath (erlaubt: 1-64 Zeichen A-Z, a-z, 0-9, _, -)."
+    throw "Invalid -DashboardPath (allowed: 1-64 chars A-Z, a-z, 0-9, _, -)."
 }
 
 $destExtDir = Join-Path $targetRoot "extensions\ha_dashboard"
@@ -144,8 +144,8 @@ if ($EnableAutostartFlag) {
 }
 
 Write-Host ""
-Write-Host "USB-Installation abgeschlossen: $destExtDir ($($files.Count) Dateien, UNIX-LF, HA_TOKEN=$([bool]$resolvedToken))"
-Write-Host "Nächste Schritte auf dem Kindle:"
-Write-Host "  1. Kindle sicher am PC auswerfen und USB-Kabel trennen."
-Write-Host "  2. KUAL öffnen -> 'HA Dashboard' -> 'Touch-Dashboard starten'."
-Write-Host "  3. Für Autostart nach Neustart: in KUAL -> 'Autostart-Dienst installieren' tippen (oder per SSH install_autostart.ps1 ausführen)."
+Write-Host "USB installation complete: $destExtDir ($($files.Count) files, UNIX-LF, HA_TOKEN=$([bool]$resolvedToken))"
+Write-Host "Next steps on the Kindle:"
+Write-Host "  1. Safely eject the Kindle and unplug the USB cable."
+Write-Host "  2. Open KUAL -> 'HA Dashboard' -> 'Start Touch Dashboard'."
+Write-Host "  3. For boot autostart: in KUAL tap 'Install Autostart Service' (or run install_autostart.ps1 over SSH)."

@@ -50,6 +50,7 @@ class TestHaCustomComponent(unittest.TestCase):
         self.assertEqual(keys[2:], sorted(keys[2:]))
 
         shapes = []
+        loaded = []
         for rel in ("strings.json", os.path.join("translations", "en.json"), os.path.join("translations", "de.json")):
             p = os.path.join(COMP_DIR, rel)
             with open(p, "r", encoding="utf-8") as fh:
@@ -57,8 +58,10 @@ class TestHaCustomComponent(unittest.TestCase):
             self.assertIn("config", data)
             self.assertIn("entity", data)
             shapes.append(_key_shape(data))
+            loaded.append(data)
         self.assertEqual(shapes[0], shapes[1])
         self.assertEqual(shapes[0], shapes[2])
+        self.assertEqual(loaded[0], loaded[1])
 
     def test_all_python_files_compile(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

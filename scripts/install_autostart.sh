@@ -46,7 +46,7 @@ PORT="${PORT:-22}"
 USER_NAME="${USER_NAME:-root}"
 
 if [[ -z "$KINDLE_HOST" ]]; then
-  echo "Bitte --host <Kindle-IP> angeben oder KINDLE_HOST in .env hinterlegen." >&2
+  echo "Please pass --host <Kindle-IP> or set KINDLE_HOST in .env." >&2
   exit 2
 fi
 

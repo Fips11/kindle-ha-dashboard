@@ -244,7 +244,7 @@ class MdnsAnnouncer:
 
         self._thread = threading.Thread(target=self._run, name="mdns-announcer", daemon=True)
         self._thread.start()
-        logger.info("mDNS-Announcer gestartet (%s -> %s:%s)", self.instance_fqdn, self.ip, self.port)
+        logger.info("mDNS announcer started (%s -> %s:%s)", self.instance_fqdn, self.ip, self.port)
 
     def _send_packet(self, ttl: int = 120, target: Tuple[str, int] = (MDNS_GROUP, MDNS_PORT)) -> None:
         if self._sock is None:
@@ -252,7 +252,7 @@ class MdnsAnnouncer:
         try:
             self._sock.sendto(self._build_packet(ttl=ttl), target)
         except Exception as exc:
-            logger.debug("mDNS sendto %s fehlgeschlagen: %s", target, exc)
+            logger.debug("mDNS sendto %s failed: %s", target, exc)
 
     def _run(self) -> None:
         assert self._sock is not None
@@ -368,7 +368,7 @@ class KindleApiServer:
                     status = parent.get_status_cb()
                     self._send_json(200, status)
                 except Exception as exc:
-                    logger.warning("GET /api/status Fehler: %s", exc)
+                    logger.warning("GET /api/status error: %s", exc)
                     self._send_json(500, {"error": str(exc)})
 
             def do_POST(self) -> None:  # noqa: N802
@@ -405,13 +405,13 @@ class KindleApiServer:
                 except TimeoutError:
                     self._send_json(504, {"error": "command_timeout"})
                 except Exception as exc:
-                    logger.warning("POST /api/control Fehler: %s", exc)
+                    logger.warning("POST /api/control error: %s", exc)
                     self._send_json(500, {"error": str(exc)})
 
         self._httpd = _Server((self.host, self.port), _Handler)
         self._thread = threading.Thread(target=self._httpd.serve_forever, name="kindle-api-http", daemon=True)
         self._thread.start()
-        logger.info("HTTP Device-API gestartet auf %s:%s", self.host, self.server_port)
+        logger.info("HTTP device API listening on %s:%s", self.host, self.server_port)
 
     def stop(self) -> None:
         """Shutdown HTTP server cleanly."""

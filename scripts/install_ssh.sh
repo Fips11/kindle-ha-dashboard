@@ -78,12 +78,12 @@ PORT="${PORT:-22}"
 USER_NAME="${USER_NAME:-root}"
 
 if [[ -z "$KINDLE_HOST" ]]; then
-  echo "Bitte --host <Kindle-IP> angeben oder KINDLE_HOST in .env hinterlegen." >&2
+  echo "Please pass --host <Kindle-IP> or set KINDLE_HOST in .env." >&2
   exit 2
 fi
 
 if [[ -n "$DASHBOARD_PATH" && ! "$DASHBOARD_PATH" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
-  echo "Ungültiger --dashboard-path (erlaubt: 1-64 Zeichen A-Z, a-z, 0-9, _, -)." >&2
+  echo "Invalid --dashboard-path (allowed: 1-64 chars A-Z, a-z, 0-9, _, -)." >&2
   exit 2
 fi
 

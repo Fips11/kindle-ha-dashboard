@@ -58,13 +58,13 @@ is_rootfs_ro() {
 
 check_prereqs() {
     if [ ! -d "$UPSTART_DIR" ]; then
-        log_msg "FEHLER: $UPSTART_DIR existiert nicht (Upstart wird auf diesem Kindle nicht unterstützt)."
-        banner "Upstart nicht unterstützt"
+        log_msg "ERROR: $UPSTART_DIR does not exist (Upstart is not supported on this Kindle)."
+        banner "Upstart not supported"
         exit 1
     fi
     if [ -z "$MNTROOT" ]; then
-        log_msg "FEHLER: mntroot nicht gefunden."
-        banner "mntroot nicht gefunden"
+        log_msg "ERROR: mntroot not found."
+        banner "mntroot not found"
         exit 1
     fi
 }
@@ -77,8 +77,8 @@ do_install() {
     if [ -f "$UNIT_FILE" ] && cmp -s "$tmp_unit" "$UNIT_FILE" 2>/dev/null; then
         rm -f "$tmp_unit"
         touch "$AUTOSTART_FLAG"
-        log_msg "Upstart-Dienst bereits aktuell; Autostart-Flag aktiv."
-        banner "Autostart bereits installiert"
+        log_msg "Upstart service already up to date; autostart flag active."
+        banner "Autostart already installed"
         return 0
     fi
 
@@ -91,26 +91,26 @@ do_install() {
     rm -f "$tmp_unit"
 
     if [ "$rc" -ne 0 ]; then
-        log_msg "FEHLER: Konnte $UNIT_FILE nicht schreiben (rc=$rc)."
-        banner "Autostart-Fehler (rc=$rc)"
+        log_msg "ERROR: Failed to write $UNIT_FILE (rc=$rc)."
+        banner "Autostart error (rc=$rc)"
         return "$rc"
     fi
 
     if ! is_rootfs_ro; then
-        log_msg "WARNUNG: rootfs nicht als ro erkannt — bitte 'mount' prüfen!"
+        log_msg "WARNING: rootfs not detected as ro - check 'mount'!"
     fi
 
     touch "$AUTOSTART_FLAG"
-    log_msg "Upstart-Autostart installiert ($UNIT_FILE) und Flag gesetzt ($AUTOSTART_FLAG)."
-    banner "Autostart-Dienst installiert"
+    log_msg "Upstart autostart installed ($UNIT_FILE) and flag created ($AUTOSTART_FLAG)."
+    banner "Autostart service installed"
     return 0
 }
 
 do_uninstall() {
     rm -f "$AUTOSTART_FLAG"
     if [ ! -f "$UNIT_FILE" ]; then
-        log_msg "Kein Upstart-Dienst vorhanden; Autostart-Flag entfernt."
-        banner "Autostart deaktiviert"
+        log_msg "No Upstart service installed; autostart flag removed."
+        banner "Autostart disabled"
         return 0
     fi
 
@@ -123,26 +123,26 @@ do_uninstall() {
     "$MNTROOT" ro >/dev/null 2>&1 || true
 
     if [ "$rc" -ne 0 ]; then
-        log_msg "FEHLER: Konnte $UNIT_FILE nicht entfernen (rc=$rc)."
-        banner "Deinstallation fehlgeschlagen"
+        log_msg "ERROR: Failed to remove $UNIT_FILE (rc=$rc)."
+        banner "Uninstall failed"
         return "$rc"
     fi
 
-    log_msg "Upstart-Dienst entfernt ($UNIT_FILE)."
-    banner "Autostart-Dienst entfernt"
+    log_msg "Upstart service removed ($UNIT_FILE)."
+    banner "Autostart service removed"
     return 0
 }
 
 do_status() {
     if [ -f "$UNIT_FILE" ]; then
-        echo "Upstart-Dienst: INSTALLED ($UNIT_FILE)"
+        echo "Upstart service: INSTALLED ($UNIT_FILE)"
     else
-        echo "Upstart-Dienst: NOT_INSTALLED"
+        echo "Upstart service: NOT_INSTALLED"
     fi
     if [ -f "$AUTOSTART_FLAG" ]; then
-        echo "Autostart-Flag: ENABLED ($AUTOSTART_FLAG)"
+        echo "Autostart flag: ENABLED ($AUTOSTART_FLAG)"
     else
-        echo "Autostart-Flag: DISABLED"
+        echo "Autostart flag: DISABLED"
     fi
     mount 2>/dev/null | grep ' on / ' || true
 }

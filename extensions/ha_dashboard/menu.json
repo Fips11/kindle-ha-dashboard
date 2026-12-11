@@ -5,67 +5,67 @@
 			"priority": 1,
 			"items": [
 				{
-					"name": "Touch-Dashboard starten",
+					"name": "Start Touch Dashboard",
 					"action": "./bin/dashboard.sh",
 					"params": "touch",
 					"priority": 1,
 					"exitmenu": true,
 					"refresh": false,
 					"status": false,
-					"internal": "status Interaktives Touch-Dashboard starten"
+					"internal": "status Start interactive touch dashboard"
 				},
 				{
-					"name": "Demo-Testbild anzeigen",
+					"name": "Show Demo Screen",
 					"action": "./bin/dashboard.sh",
 					"params": "demo",
 					"priority": 2,
 					"exitmenu": true,
 					"refresh": false,
 					"status": false,
-					"internal": "status Demo-Dashboard rendern"
+					"internal": "status Render demo telemetry screen"
 				},
 				{
-					"name": "Dashboard einmal abrufen",
+					"name": "Fetch Dashboard Once",
 					"action": "./bin/dashboard.sh",
 					"params": "fetch",
 					"priority": 3,
 					"exitmenu": true,
 					"refresh": false,
 					"status": false,
-					"internal": "status Dashboard-PNG abrufen"
+					"internal": "status Fetch single dashboard PNG"
 				},
 				{
-					"name": "Dashboard-Loop starten",
+					"name": "Start Static Loop",
 					"action": "./bin/dashboard.sh",
 					"params": "start",
 					"priority": 4,
 					"exitmenu": true,
 					"refresh": false,
 					"status": false,
-					"internal": "status Dashboard-Loop starten"
+					"internal": "status Start static dashboard loop"
 				},
 				{
-					"name": "Dashboard-Loop stoppen",
+					"name": "Stop Dashboard",
 					"action": "./bin/dashboard.sh",
 					"params": "stop",
 					"priority": 5,
 					"exitmenu": false,
 					"refresh": false,
 					"status": false,
-					"internal": "status Dashboard-Loop stoppen"
+					"internal": "status Stop running dashboard processes"
 				},
 				{
-					"name": "Status anzeigen",
+					"name": "Show Status",
 					"action": "./bin/dashboard.sh",
 					"params": "status",
 					"priority": 6,
 					"exitmenu": false,
 					"refresh": false,
 					"status": false,
-					"internal": "status Dashboard-Status pruefen"
+					"internal": "status Check dashboard status"
 				},
 				{
-					"name": "Autostart aktivieren",
+					"name": "Enable Autostart",
 					"if": "\"/mnt/us/extensions/ha_dashboard/autostart\" -f!",
 					"action": "./bin/dashboard.sh",
 					"params": "autostart_on",
@@ -73,10 +73,10 @@
 					"exitmenu": false,
 					"refresh": true,
 					"status": false,
-					"internal": "status Touch-Dashboard Autostart aktivieren"
+					"internal": "status Enable touch dashboard autostart"
 				},
 				{
-					"name": "Autostart deaktivieren",
+					"name": "Disable Autostart",
 					"if": "\"/mnt/us/extensions/ha_dashboard/autostart\" -f",
 					"action": "./bin/dashboard.sh",
 					"params": "autostart_off",
@@ -84,10 +84,10 @@
 					"exitmenu": false,
 					"refresh": true,
 					"status": false,
-					"internal": "status Touch-Dashboard Autostart deaktivieren"
+					"internal": "status Disable touch dashboard autostart"
 				},
 				{
-					"name": "Autostart-Dienst installieren",
+					"name": "Install Autostart Service",
 					"if": "\"/etc/upstart/ha-dashboard.conf\" -f!",
 					"action": "./bin/dashboard.sh",
 					"params": "autostart_install",
@@ -95,10 +95,10 @@
 					"exitmenu": false,
 					"refresh": true,
 					"status": false,
-					"internal": "status Upstart-Dienst im System installieren"
+					"internal": "status Install Upstart service on device"
 				},
 				{
-					"name": "Autostart-Dienst deinstallieren",
+					"name": "Uninstall Autostart Service",
 					"if": "\"/etc/upstart/ha-dashboard.conf\" -f",
 					"action": "./bin/dashboard.sh",
 					"params": "autostart_uninstall",
@@ -106,27 +106,37 @@
 					"exitmenu": false,
 					"refresh": true,
 					"status": false,
-					"internal": "status Upstart-Dienst entfernen"
+					"internal": "status Remove Upstart service"
 				},
 				{
-					"name": "Muster festlegen (3x3)",
+					"name": "Set Lock Pattern (3x3)",
 					"action": "./bin/dashboard.sh",
 					"params": "set_pattern",
 					"priority": 9,
 					"exitmenu": true,
 					"refresh": false,
 					"status": false,
-					"internal": "status Neues 3x3 Entsperr-Muster zeichnen"
+					"internal": "status Draw new 3x3 unlock pattern"
 				},
 				{
-					"name": "Muster entfernen",
+					"name": "Remove Lock Pattern",
 					"action": "./bin/dashboard.sh",
 					"params": "clear_pattern",
 					"priority": 10,
 					"exitmenu": false,
 					"refresh": false,
 					"status": false,
-					"internal": "status Mustersperre entfernen"
+					"internal": "status Clear pattern lock"
+				},
+				{
+					"name": "Switch Language (EN/DE)",
+					"action": "./bin/dashboard.sh",
+					"params": "set_lang toggle",
+					"priority": 11,
+					"exitmenu": false,
+					"refresh": false,
+					"status": false,
+					"internal": "status Toggle UI language between EN and DE"
 				}
 			]
 		}

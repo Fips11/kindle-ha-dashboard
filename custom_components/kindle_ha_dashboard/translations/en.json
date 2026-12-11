@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect Kindle HA E-Ink Dashboard",
-        "description": "Configure the connection to the local HTTP endpoint on your Kindle PW2.",
+        "description": "Configure the connection to the local HTTP endpoint on your Kindle.",
         "data": {
           "host": "Host / IP Address",
           "port": "API Port",
@@ -62,6 +62,13 @@
           "off": "Off",
           "control": "Controls only",
           "full": "Full screen"
+        }
+      },
+      "ui_language": {
+        "name": "Display language",
+        "state": {
+          "en": "English",
+          "de": "German"
         }
       }
     },

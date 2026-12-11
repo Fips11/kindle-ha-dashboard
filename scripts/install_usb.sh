@@ -58,7 +58,7 @@ if [[ -z "$MOUNT_POINT" ]]; then
 fi
 
 if [[ -z "$MOUNT_POINT" || ! -d "$MOUNT_POINT" ]]; then
-  echo "Kein Kindle-USB-Mount gefunden. Bitte --mount <Pfad> angeben." >&2
+  echo "No Kindle USB mount found. Please pass --mount <Path>." >&2
   exit 1
 fi
 
@@ -83,14 +83,14 @@ if [[ -n "$ENV_FILE" ]]; then
 fi
 
 if [[ -z "$HA_URL" && "$NON_INTERACTIVE" -eq 0 ]]; then
-  read -r -p "Home Assistant URL (z. B. http://homeassistant.local:8123): " HA_URL
+  read -r -p "Home Assistant URL (e.g. http://homeassistant.local:8123): " HA_URL
   HA_URL="${HA_URL%/}"
 fi
 if [[ -z "$HA_TOKEN" && "$NON_INTERACTIVE" -eq 0 ]]; then
   read -r -p "Home Assistant Long-Lived Access Token: " HA_TOKEN
 fi
 if [[ -n "$DASHBOARD_PATH" && ! "$DASHBOARD_PATH" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
-  echo "Ungültiger --dashboard-path (erlaubt: 1-64 Zeichen A-Z, a-z, 0-9, _, -)." >&2
+  echo "Invalid --dashboard-path (allowed: 1-64 chars A-Z, a-z, 0-9, _, -)." >&2
   exit 2
 fi
 
@@ -132,8 +132,8 @@ if flag == "1":
     with open(os.path.join(dst_dir, "autostart"), "wb") as fh:
         pass
 
-print(f"USB-Installation abgeschlossen: {dst_dir} ({count} Dateien, UNIX-LF)")
+print(f"USB installation complete: {dst_dir} ({count} files, UNIX-LF)")
 PY
 
 sync
-echo "Nächste Schritte: Kindle sauber aushängen (umount/eject), in KUAL 'Touch-Dashboard starten' und optional 'Autostart-Dienst installieren' wählen."
+echo "Next steps: unmount/eject Kindle safely, open KUAL -> 'HA Dashboard' -> 'Start Touch Dashboard' (and optionally 'Install Autostart Service')."

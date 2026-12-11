@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from PIL import Image, ImageDraw
 
 import common
+import i18n
 
 WIDTH = 758
 HEIGHT = 1024
@@ -19,29 +20,6 @@ ACTIVE_STATES = {"on", "heat", "heat_cool", "heating", "playing", "home", "open"
 TOGGLE_DOMAINS = {"light", "switch", "fan", "input_boolean", "scene", "script", "automation", "climate"}
 
 HitBox = Tuple[str, Tuple[int, int, int, int], Any]
-
-STATE_DE: Dict[str, str] = {
-    "on": "AN",
-    "off": "AUS",
-    "unavailable": "N/A",
-    "unknown": "Unbek.",
-    "home": "Zuhause",
-    "not_home": "Weg",
-    "rainy": "Regen",
-    "cloudy": "Bewölkt",
-    "partlycloudy": "Teils bew.",
-    "sunny": "Sonnig",
-    "clear-night": "Klar",
-    "pouring": "Starkregen",
-    "snowy": "Schnee",
-    "fog": "Nebel",
-    "windy": "Windig",
-    "heat_cool": "Auto",
-    "heat": "Heizen",
-    "cool": "Kühlen",
-    "HEATING": "Heizt",
-    "IDLE": "Bereit",
-}
 
 SERIES_STYLES: List[Dict[str, Any]] = [
     {"width": 3, "pattern": None, "color": 0, "name": "solid3"},
@@ -73,16 +51,20 @@ def format_num(val: float, unit: str = "") -> str:
     return f"{num_s} {unit}".strip() if unit else num_s
 
 
-def format_state(entity_id: str, state_obj: Optional[Dict[str, Any]]) -> str:
-    """Format HA state object into compact German E-Ink display string."""
+def format_state(
+    entity_id: str,
+    state_obj: Optional[Dict[str, Any]],
+    lang: str = i18n.DEFAULT_LANG,
+) -> str:
+    """Format HA state object into compact localized E-Ink display string."""
     if not state_obj:
-        return "Unbek."
+        return i18n.state_label(lang, "unknown")
     raw = str(state_obj.get("state", "unknown"))
     attrs = state_obj.get("attributes") or {}
     domain = entity_id.split(".", 1)[0] if "." in entity_id else ""
 
     if domain == "weather":
-        lbl = STATE_DE.get(raw, raw)
+        lbl = i18n.state_label(lang, raw)
         temp = attrs.get("temperature")
         if temp is not None:
             try:
@@ -94,7 +76,7 @@ def format_state(entity_id: str, state_obj: Optional[Dict[str, Any]]) -> str:
     if domain == "climate":
         cur = attrs.get("current_temperature")
         tgt = attrs.get("temperature")
-        lbl = STATE_DE.get(raw, raw)
+        lbl = i18n.state_label(lang, raw)
         if cur is not None and tgt is not None:
             try:
                 return f"{float(cur):.1f} -> {float(tgt):.1f} °C"
@@ -107,8 +89,9 @@ def format_state(entity_id: str, state_obj: Optional[Dict[str, Any]]) -> str:
                 pass
         return lbl
 
-    if raw in STATE_DE:
-        return STATE_DE[raw]
+    mapped = i18n.state_label(lang, raw)
+    if mapped != raw:
+        return mapped
 
     unit = str(attrs.get("unit_of_measurement", "") or "")
     try:
@@ -209,10 +192,11 @@ def _draw_polyline(draw: ImageDraw.ImageDraw, pts: Sequence[Tuple[float, float]]
 class EinkDashboardRenderer:
     """Renders a Home Assistant Lovelace View into a responsive E-Ink PNG with touch hit-boxes."""
 
-    def __init__(self, width: int = WIDTH, height: int = HEIGHT) -> None:
+    def __init__(self, width: int = WIDTH, height: int = HEIGHT, lang: str = i18n.DEFAULT_LANG) -> None:
         self.width = int(width)
         self.height = int(height)
         self.scale = min(self.width / float(WIDTH), self.height / float(HEIGHT))
+        self.lang = i18n.normalize_lang(lang)
 
         bold_path, reg_path = common.find_font_pair()
         self.f_h1 = common.load_font(bold_path, self._s(24))
@@ -227,6 +211,10 @@ class EinkDashboardRenderer:
         self.f_small = common.load_font(reg_path, self._s(14))
         self.f_badge = common.load_font(bold_path, self._s(14))
         self.f_ctrl = common.load_font(bold_path, self._s(17))
+
+    def set_language(self, lang: str) -> None:
+        """Update active display language ('en' or 'de')."""
+        self.lang = i18n.normalize_lang(lang)
 
     def _sx(self, px: float) -> int:
         return int(round(px * self.width / float(WIDTH)))
@@ -257,7 +245,10 @@ class EinkDashboardRenderer:
         num_views = max(1, len(views))
         view_idx = max(0, min(view_idx, num_views - 1))
         view = views[view_idx] if views else {"title": "Home Assistant", "cards": []}
-        view_title = view.get("title") or view.get("path") or f"Seite {view_idx + 1}"
+        page_word = i18n.t(self.lang, "page")
+        page_short = i18n.t(self.lang, "page_short")
+        batt_word = i18n.t(self.lang, "battery_short")
+        view_title = view.get("title") or view.get("path") or f"{page_word} {view_idx + 1}"
         fl_max = telemetry.get("fl_max", 24)
         bw2 = self._s(2)
 
@@ -268,12 +259,12 @@ class EinkDashboardRenderer:
         draw.text((pad_x, self._sy(12)), truncate_px(draw, f"{view_title}", self.f_h1, self._sx(380)), font=self.f_h1, fill=255)
         draw.text(
             (pad_x, self._sy(44)),
-            f"Seite {view_idx + 1}/{num_views} · Akku {telemetry.get('batt', '?')} · FL {telemetry.get('fl', '?')}/{fl_max}",
+            f"{page_word} {view_idx + 1}/{num_views} · {batt_word} {telemetry.get('batt', '?')} · FL {telemetry.get('fl', '?')}/{fl_max}",
             font=self.f_meta,
             fill=215,
         )
         now_hm = time.strftime("%H:%M")
-        now_dm = time.strftime("%d.%m.%Y")
+        now_dm = time.strftime(i18n.t(self.lang, "date_fmt"))
         cw = draw.textlength(now_hm, font=self.f_clock)
         draw.text((self.width - pad_x - cw, self._sy(8)), now_hm, font=self.f_clock, fill=255)
         dw = draw.textlength(now_dm, font=self.f_meta)
@@ -293,7 +284,7 @@ class EinkDashboardRenderer:
                 fill_c = 0 if is_cur else 242
                 text_c = 255 if is_cur else 20
                 draw.rectangle([tx, tab_y0, tx1, tab_y1], fill=fill_c, outline=0, width=bw2)
-                t_lbl = truncate_px(draw, v.get("title") or f"S{idx + 1}", self.f_tab, (tx1 - tx) - self._sx(10))
+                t_lbl = truncate_px(draw, v.get("title") or f"{page_short}{idx + 1}", self.f_tab, (tx1 - tx) - self._sx(10))
                 lw = draw.textlength(t_lbl, font=self.f_tab)
                 draw.text((tx + (tx1 - tx - lw) / 2, tab_y0 + self._sy(10)), t_lbl, font=self.f_tab, fill=text_c)
                 hit_boxes.append(("tab", (tx, tab_y0, tx1, tab_y1), idx))
@@ -383,7 +374,7 @@ class EinkDashboardRenderer:
         toast_txt_y = self._sy(897)
         draw.line([(margin_outer, toast_line_y), (self.width - margin_outer, toast_line_y)], fill=130, width=1)
         draw.text((margin_c, toast_txt_y), truncate_px(draw, last_action, self.f_small, self._sx(540)), font=self.f_small, fill=40)
-        sync_lbl = f"Sync {ha_sync_str}"
+        sync_lbl = f"{i18n.t(self.lang, 'sync')} {ha_sync_str}"
         sw = draw.textlength(sync_lbl, font=self.f_small)
         draw.text((self.width - margin_c - sw, toast_txt_y), sync_lbl, font=self.f_small, fill=70)
 
@@ -392,10 +383,10 @@ class EinkDashboardRenderer:
         specs = [
             ("prev", "«", 78, False),
             ("next", "»", 78, False),
-            ("refresh", "Aktual.", 152, False),
-            ("fl_minus", "Licht -", 126, False),
-            ("fl_plus", "Licht +", 126, False),
-            ("exit", "Beenden", 130, True),
+            ("refresh", i18n.t(self.lang, "btn_refresh"), 152, False),
+            ("fl_minus", i18n.t(self.lang, "btn_fl_minus"), 126, False),
+            ("fl_plus", i18n.t(self.lang, "btn_fl_plus"), 126, False),
+            ("exit", i18n.t(self.lang, "btn_exit"), 130, True),
         ]
         gap_b = self._sx(6)
         bx = margin_outer
@@ -437,10 +428,10 @@ class EinkDashboardRenderer:
 
         draw.rectangle([x0, y0, x1, y1], fill=bg, outline=0, width=self._s(2))
         friendly = card.get("name") or ((st or {}).get("attributes") or {}).get("friendly_name") or eid
-        val_txt = format_state(eid, st)
+        val_txt = format_state(eid, st, lang=self.lang)
 
         is_ctrl = domain in TOGGLE_DOMAINS
-        badge_txt = ("AN" if is_active else "AUS") if domain in ("light", "switch", "fan", "input_boolean") else None
+        badge_txt = (i18n.t(self.lang, "badge_on" if is_active else "badge_off")) if domain in ("light", "switch", "fan", "input_boolean") else None
         title_max = (x1 - x0) - (self._sx(84) if badge_txt else self._sx(24))
         draw.text((x0 + self._sx(12), y0 + self._sy(12)), truncate_px(draw, friendly, self.f_tile_name, title_max), font=self.f_tile_name, fill=fg)
 
@@ -483,7 +474,7 @@ class EinkDashboardRenderer:
         draw.rectangle([x0, y0, x1, y1], fill=255, outline=0, width=bw2)
         draw.text((x0 + self._sx(12), y0 + self._sy(10)), truncate_px(draw, friendly, self.f_tile_name, (x1 - x0) - self._sx(24)), font=self.f_tile_name, fill=0)
 
-        val_txt = format_state(eid, st)
+        val_txt = format_state(eid, st, lang=self.lang)
         draw.text((x0 + self._sx(12), y0 + self._sy(36)), truncate_px(draw, val_txt, self.f_tile_val, (x1 - x0) - self._sx(24)), font=self.f_tile_val, fill=0)
 
         ratio = 0.0
@@ -539,7 +530,7 @@ class EinkDashboardRenderer:
             custom_name = None if isinstance(item, str) else item.get("name")
             st = states.get(eid)
             name = custom_name or ((st or {}).get("attributes") or {}).get("friendly_name") or eid
-            val_txt = format_state(eid, st)
+            val_txt = format_state(eid, st, lang=self.lang)
 
             vw = draw.textlength(val_txt, font=self.f_row_val)
             draw.text((x0 + self._sx(12), cy + self._sy(4)), truncate_px(draw, name, self.f_row, (x1 - x0) - vw - self._sx(40)), font=self.f_row, fill=40)
@@ -575,7 +566,7 @@ class EinkDashboardRenderer:
         bw2 = self._s(2)
 
         ctype = card.get("type", "")
-        title = card.get("title") or card.get("card_header") or card.get("name") or "Verlauf"
+        title = card.get("title") or card.get("card_header") or card.get("name") or i18n.t(self.lang, "chart_default_title")
         key = get_chart_key(card, c_idx)
         default_hours = int(card.get("hours_to_show") or 24)
         hours = int(chart_hours_overrides.get(key, default_hours))
@@ -608,7 +599,7 @@ class EinkDashboardRenderer:
         draw.rectangle([x0, y, x1, y + self._sy(34)], fill=236, outline=0, width=bw2)
         draw.text((x0 + self._sx(12), y + self._sy(7)), truncate_px(draw, title, self.f_sec, x1 - x0 - self._sx(160)), font=self.f_sec, fill=0)
 
-        hr_lbl = f"[{hours}h · Tippen]"
+        hr_lbl = f"[{hours}h · {i18n.t(self.lang, 'chart_tap_hint')}]"
         hw = draw.textlength(hr_lbl, font=self.f_badge)
         draw.rectangle([x1 - hw - self._sx(22), y + self._sy(5), x1 - self._sx(8), y + self._sy(29)], fill=0)
         draw.text((x1 - hw - self._sx(15), y + self._sy(9)), hr_lbl, font=self.f_badge, fill=255)
@@ -626,7 +617,7 @@ class EinkDashboardRenderer:
 
         if not all_vals or py1 <= py0 + self._sy(40):
             draw.rectangle([px0, py0, px1, max(py0 + self._sy(50), py1)], outline=150, width=1)
-            msg = "Keine Verlaufsdaten im Zeitraum"
+            msg = i18n.t(self.lang, "chart_no_data")
             mw = draw.textlength(msg, font=self.f_row)
             draw.text((px0 + (px1 - px0 - mw) / 2, (py0 + py1) / 2 - self._sy(10)), msg, font=self.f_row, fill=90)
         else:
@@ -654,8 +645,8 @@ class EinkDashboardRenderer:
             draw.line([(px0, py0), (px0, py1)], fill=0, width=bw2)
             draw.line([(px0, py1), (px1, py1)], fill=0, width=bw2)
 
-            # X-axis ticks (-Nh, -N/2h, Jetzt)
-            for frac, lbl in ((0.0, f"-{hours}h"), (0.5, f"-{hours // 2}h"), (1.0, "Jetzt")):
+            # X-axis ticks (-Nh, -N/2h, Now)
+            for frac, lbl in ((0.0, f"-{hours}h"), (0.5, f"-{hours // 2}h"), (1.0, i18n.t(self.lang, "chart_now"))):
                 gx = px0 + frac * (px1 - px0)
                 draw.line([(gx, py1), (gx, py1 + self._sy(4))], fill=0, width=1)
                 lw = draw.textlength(lbl, font=self.f_small)
@@ -696,7 +687,7 @@ class EinkDashboardRenderer:
                 s["style"]["color"],
                 s["style"]["pattern"],
             )
-            cur_val = format_state(s["eid"], s["state"])
+            cur_val = format_state(s["eid"], s["state"], lang=self.lang)
             entry_txt = f"{s['name']}: {cur_val}"
             draw.text(
                 (lx0 + self._sx(32), ly0 + self._sy(1)),

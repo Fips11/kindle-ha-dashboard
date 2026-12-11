@@ -30,6 +30,7 @@ import common  # noqa: E402
 import device_server  # noqa: E402
 import eink_renderer  # noqa: E402
 import ha_client  # noqa: E402
+import i18n  # noqa: E402
 import pattern_lock  # noqa: E402
 
 WIDTH = eink_renderer.WIDTH
@@ -107,14 +108,15 @@ class TouchDashboardApp:
         raw_name = str(self.display_info.get("device_name") or "Kindle").strip()
         self.model_name = raw_name if raw_name.lower().startswith("kindle") else f"Kindle {raw_name}"
 
-        self.renderer = eink_renderer.EinkDashboardRenderer(width=self.width, height=self.height)
+        self.ui_lang = self._normalize_ui_lang(self.cfg.get("UI_LANG", i18n.DEFAULT_LANG))
+        self.renderer = eink_renderer.EinkDashboardRenderer(width=self.width, height=self.height, lang=self.ui_lang)
         self.views: List[Dict[str, Any]] = []
         self.view_idx = 0
         self.states: Dict[str, Dict[str, Any]] = {}
         self.history_cache: Dict[Tuple[int, int, Tuple[str, ...]], Tuple[float, Dict[str, List[Tuple[float, float]]]]] = {}
         self.chart_hours: Dict[str, int] = {}
         self.hit_boxes: List[eink_renderer.HitBox] = []
-        self.last_action = "Bereit — Wischen oder Tippen"
+        self.last_action = i18n.t(self.ui_lang, "ready")
         self.ha_sync_str = "--:--:--"
         self.partial_count = 0
         self.running = True
@@ -145,7 +147,7 @@ class TouchDashboardApp:
         self._mac = mac
         self._device_id = device_server.get_device_id(mac)
         self.logger.info(
-            "Hardware erkannt: %s (%sx%s), fbink=%s, touch=%s bounds=%s, wlan=%s",
+            "Hardware detected: %s (%sx%s), fbink=%s, touch=%s bounds=%s, wlan=%s",
             self.model_name,
             self.width,
             self.height,
@@ -180,11 +182,11 @@ class TouchDashboardApp:
                 if views:
                     self.views = views
             except Exception as exc:
-                self.logger.warning("Dashboard-Ladefehler: %s", exc)
-                self.last_action = f"Dashboard-Ladefehler: {type(exc).__name__}"
+                self.logger.warning("Dashboard load error: %s", exc)
+                self.last_action = i18n.t(self.ui_lang, "load_error", err=type(exc).__name__)
 
         if not self.views:
-            self.views = [{"title": "Offline", "cards": [{"type": "heading", "heading": "Kein HA-Dashboard geladen"}]}]
+            self.views = [{"title": "Offline", "cards": [{"type": "heading", "heading": i18n.t(self.ui_lang, "no_dashboard")}]}]
 
         self.view_idx = max(0, min(self.view_idx, len(self.views) - 1))
 
@@ -192,8 +194,8 @@ class TouchDashboardApp:
             self.states = ha_client.fetch_states(base_url, token)
             self.ha_sync_str = time.strftime("%H:%M:%S")
         except Exception as exc:
-            self.logger.warning("HA-States Fehler: %s", exc)
-            self.last_action = f"HA-States Fehler: {type(exc).__name__}"
+            self.logger.warning("HA states error: %s", exc)
+            self.last_action = i18n.t(self.ui_lang, "states_error", err=type(exc).__name__)
 
         self.load_view_history(force=force_history)
 
@@ -230,10 +232,13 @@ class TouchDashboardApp:
                 self._prune_history_cache(now)
                 merged.update(hist)
             except Exception as exc:
-                self.logger.warning("History-Abruf fehlgeschlagen (%sh, %d Entitäten): %s", h, len(uniq), exc)
+                self.logger.warning("History fetch failed (%sh, %d entities): %s", h, len(uniq), exc)
                 if cached:
                     merged.update(cached[1])
         return merged
+
+    def _normalize_ui_lang(self, lang: str) -> str:
+        return i18n.normalize_lang(lang)
 
     def _normalize_lock_mode(self, mode: str) -> str:
         try:
@@ -261,18 +266,19 @@ class TouchDashboardApp:
             "fl_max": self.frontlight_max,
         }
         if self.lock_screen_active:
-            subtitle = "Muster für Steuerung zeichnen" if self.pending_gesture else "Muster zum Entsperren zeichnen"
+            subtitle = i18n.t(self.ui_lang, "lock_sub_control" if self.pending_gesture else "lock_sub_unlock")
             self.hit_boxes = pattern_lock.render_lock_screen(
                 out_path=out_path,
                 width=self.width,
                 height=self.height,
-                title="Muster-Sperre",
+                title=i18n.t(self.ui_lang, "lock_title"),
                 subtitle=subtitle,
                 drawn_nodes=(),
                 show_lines=False,
                 error_msg=self.lock_feedback_msg,
                 telemetry=telemetry,
                 allow_cancel=(self.lock_mode == "control"),
+                lang=self.ui_lang,
             )
         else:
             hist_map = self.load_view_history(force=False)
@@ -302,7 +308,7 @@ class TouchDashboardApp:
         cmd.extend(["-g", f"file={out_path},halign=CENTER,valign=CENTER"])
         rc = subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if rc != 0:
-            self.logger.warning("FBInk-Aufruf beendete mit rc=%s", rc)
+            self.logger.warning("FBInk exited with rc=%s", rc)
         self._refresh_status_snapshot(telemetry=telemetry)
 
     def _refresh_status_snapshot(self, telemetry: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -321,10 +327,11 @@ class TouchDashboardApp:
         wifi_sig = common.run_cmd(["lipc-get-prop", "com.lab126.wifid", "signalStrength"]) or ""
         uptime = common.run_cmd(["uptime"])
         autostart_path = os.path.join(common.EXT_DIR, "autostart")
+        page_word = i18n.t(self.ui_lang, "page")
         views_meta = [
             {
                 "idx": idx,
-                "title": str(v.get("title") or v.get("path") or f"Seite {idx + 1}"),
+                "title": str(v.get("title") or v.get("path") or f"{page_word} {idx + 1}"),
                 "path": str(v.get("path") or f"view_{idx}"),
             }
             for idx, v in enumerate(self.views)
@@ -366,6 +373,7 @@ class TouchDashboardApp:
             "lock_mode": self.lock_mode,
             "lock_timeout_sec": self.lock_timeout_sec,
             "unlocked": self.is_unlocked(),
+            "ui_lang": self.ui_lang,
         }
         with self._status_lock:
             self._status_snapshot = snap
@@ -420,16 +428,16 @@ class TouchDashboardApp:
                                 target_idx = idx
                                 break
                     if target_idx is None or not (0 <= target_idx < len(self.views)):
-                        raise ValueError("Unbekannte Ansicht")
+                        raise ValueError("Unknown view")
                     self.view_idx = target_idx
-                    v_title = self.views[self.view_idx].get("title", f"Seite {self.view_idx + 1}")
-                    self.last_action = f"HA: Ansicht -> {v_title}"
+                    v_title = self.views[self.view_idx].get("title", f"{i18n.t(self.ui_lang, 'page')} {self.view_idx + 1}")
+                    self.last_action = i18n.t(self.ui_lang, "ha_view", title=v_title)
                     redraw = True
                 elif action in ("refresh", "full_refresh"):
                     if action == "refresh":
                         self.history_cache.clear()
                         self.load_data(force_config=True, force_history=True)
-                        self.last_action = "HA: Dashboard & Verlauf aktualisiert"
+                        self.last_action = i18n.t(self.ui_lang, "ha_refreshed")
                         reset_timer = True
                     else:
                         self.last_action = "HA: Full E-Ink Refresh"
@@ -443,11 +451,13 @@ class TouchDashboardApp:
                             pass
                     elif os.path.exists(flag_path):
                         os.remove(flag_path)
-                    self.last_action = f"HA: Autostart {'AN' if enabled else 'AUS'}"
+                    st_lbl = i18n.t(self.ui_lang, "badge_on" if enabled else "badge_off")
+                    self.last_action = i18n.t(self.ui_lang, "ha_autostart", state=st_lbl)
                     redraw = True
                 elif action == "set_config":
                     updates: Dict[str, str] = {}
                     reload_dash = False
+                    lang_changed = False
                     if "refresh_interval_sec" in cmd and cmd["refresh_interval_sec"] is not None:
                         iv = max(30, min(3600, int(cmd["refresh_interval_sec"])))
                         self.cfg["REFRESH_INTERVAL_SEC"] = str(iv)
@@ -474,34 +484,42 @@ class TouchDashboardApp:
                         self.lock_timeout_sec = lt
                         self.cfg["LOCK_TIMEOUT_SEC"] = str(lt)
                         updates["LOCK_TIMEOUT_SEC"] = str(lt)
+                    if "ui_lang" in cmd and cmd["ui_lang"] is not None:
+                        lang = common.validate_ui_lang(str(cmd["ui_lang"]))
+                        if lang != self.ui_lang:
+                            lang_changed = True
+                        self.ui_lang = lang
+                        self.cfg["UI_LANG"] = lang
+                        updates["UI_LANG"] = lang
+                        self.renderer.set_language(lang)
                     if updates:
                         common.update_config_values(updates, self.cfg_path)
                     if reload_dash:
                         self.history_cache.clear()
                         self.view_idx = 0
                         self.load_data(force_config=True, force_history=True)
-                    self.last_action = "HA: Konfiguration gespeichert"
+                    self.last_action = i18n.t(self.ui_lang, "ha_config_saved")
                     redraw = True
-                    flash = reload_dash
+                    flash = reload_dash or lang_changed
                 elif action == "lock_now":
                     self.unlocked_until = 0.0
                     self.pending_gesture = None
                     if self.is_lock_enabled():
                         self.lock_screen_active = True
                         self.lock_feedback_msg = ""
-                        self.last_action = "HA: Gerät gesperrt"
+                        self.last_action = i18n.t(self.ui_lang, "ha_locked")
                     else:
                         self.lock_screen_active = False
-                        self.last_action = "Keine Mustersperre eingerichtet"
+                        self.last_action = i18n.t(self.ui_lang, "lock_not_configured")
                     redraw = True
                     flash = True
                 else:
-                    raise ValueError(f"Unbekannte Aktion: {action}")
+                    raise ValueError(f"Unknown action: {action}")
 
                 snap = self._refresh_status_snapshot()
                 box.update({"ok": True, "action": action, "status": snap})
             except Exception as exc:
-                self.logger.warning("API-Kommando fehlgeschlagen (%s): %s", cmd, exc)
+                self.logger.warning("API command failed (%s): %s", cmd, exc)
                 box.update({"ok": False, "error": str(exc)})
             finally:
                 done.set()
@@ -530,16 +548,17 @@ class TouchDashboardApp:
         kind = classify_gesture(down_x, down_y, cur_x, cur_y, swipe_px=self.swipe_px)
         num_views = max(1, len(self.views))
 
+        page_word = i18n.t(self.ui_lang, "page")
         if kind == "swipe_left":
             self.view_idx = (self.view_idx + 1) % num_views
-            v_title = self.views[self.view_idx].get("title", f"Seite {self.view_idx + 1}")
-            self.last_action = f"Wisch -> {v_title}"
+            v_title = self.views[self.view_idx].get("title", f"{page_word} {self.view_idx + 1}")
+            self.last_action = i18n.t(self.ui_lang, "swipe_to", title=v_title)
             return (True, False)
 
         if kind == "swipe_right":
             self.view_idx = (self.view_idx - 1) % num_views
-            v_title = self.views[self.view_idx].get("title", f"Seite {self.view_idx + 1}")
-            self.last_action = f"Wisch -> {v_title}"
+            v_title = self.views[self.view_idx].get("title", f"{page_word} {self.view_idx + 1}")
+            self.last_action = i18n.t(self.ui_lang, "swipe_to", title=v_title)
             return (True, False)
 
         hit = self.hit_test(cur_x, cur_y)
@@ -553,29 +572,29 @@ class TouchDashboardApp:
             self.pending_gesture = (down_x, down_y, cur_x, cur_y)
             self.lock_screen_active = True
             self.lock_feedback_msg = ""
-            self.last_action = "Muster eingeben"
+            self.last_action = i18n.t(self.ui_lang, "lock_enter_prompt")
             return (True, False)
 
         if action == "tab":
             self.view_idx = int(payload)
-            v_title = self.views[self.view_idx].get("title", f"Seite {self.view_idx + 1}")
-            self.last_action = f"Tab: {v_title}"
+            v_title = self.views[self.view_idx].get("title", f"{page_word} {self.view_idx + 1}")
+            self.last_action = i18n.t(self.ui_lang, "tab_to", title=v_title)
             return (True, False)
 
         if action == "prev":
             self.view_idx = (self.view_idx - 1) % num_views
-            self.last_action = f"Seite {self.view_idx + 1}/{num_views}"
+            self.last_action = f"{page_word} {self.view_idx + 1}/{num_views}"
             return (True, False)
 
         if action == "next":
             self.view_idx = (self.view_idx + 1) % num_views
-            self.last_action = f"Seite {self.view_idx + 1}/{num_views}"
+            self.last_action = f"{page_word} {self.view_idx + 1}/{num_views}"
             return (True, False)
 
         if action == "refresh":
             self.history_cache.clear()
             self.load_data(force_config=True, force_history=True)
-            self.last_action = "Dashboard, Zustände & Verlauf aktualisiert"
+            self.last_action = i18n.t(self.ui_lang, "refreshed")
             return (True, True)
 
         if action == "fl_minus":
@@ -591,7 +610,7 @@ class TouchDashboardApp:
             return (True, False)
 
         if action == "exit":
-            self.last_action = "Beende Dashboard..."
+            self.last_action = i18n.t(self.ui_lang, "exiting")
             self.running = False
             return (False, False)
 
@@ -601,7 +620,7 @@ class TouchDashboardApp:
             new_h = cycle_hours(cur_h)
             self.chart_hours[chart_key] = new_h
             self.load_view_history(force=True)
-            self.last_action = f"Diagramm '{chart_key}': Zeitraum {new_h}h"
+            self.last_action = i18n.t(self.ui_lang, "chart_range", key=chart_key, hours=new_h)
             return (True, False)
 
         if action == "entity_toggle":
@@ -610,9 +629,11 @@ class TouchDashboardApp:
             if domain == "climate":
                 st = self.states.get(eid) or {}
                 attrs = st.get("attributes") or {}
-                self.last_action = (
-                    f"Heizung: Ist {attrs.get('current_temperature', '?')} °C / "
-                    f"Soll {attrs.get('temperature', '?')} °C"
+                self.last_action = i18n.t(
+                    self.ui_lang,
+                    "climate_toast",
+                    cur=attrs.get("current_temperature", "?"),
+                    tgt=attrs.get("temperature", "?"),
                 )
                 return (True, False)
 
@@ -622,12 +643,12 @@ class TouchDashboardApp:
                 time.sleep(0.35)
                 self.states = ha_client.fetch_states(self.cfg["HA_URL"], self.cfg["HA_TOKEN"])
                 self.ha_sync_str = time.strftime("%H:%M:%S")
-                new_st = eink_renderer.format_state(eid, self.states.get(eid))
+                new_st = eink_renderer.format_state(eid, self.states.get(eid), lang=self.ui_lang)
                 friendly = ((self.states.get(eid) or {}).get("attributes") or {}).get("friendly_name") or eid
                 self.last_action = f"{friendly}: {new_st}"
             except Exception as exc:
-                self.logger.warning("Schaltfehler bei %s: %s", eid, exc)
-                self.last_action = f"Schaltfehler ({eid}): {type(exc).__name__}"
+                self.logger.warning("Service call failed for %s: %s", eid, exc)
+                self.last_action = i18n.t(self.ui_lang, "toggle_error", eid=eid, err=type(exc).__name__)
             return (True, False)
 
         return (False, False)
@@ -643,17 +664,17 @@ class TouchDashboardApp:
                 self.lock_screen_active = False
                 self.pending_gesture = None
                 self.lock_feedback_msg = ""
-                self.last_action = "Abgebrochen"
+                self.last_action = i18n.t(self.ui_lang, "lock_cancelled")
                 return (True, False)
 
         now = time.time()
         if now < self.lockout_until:
             rem = max(1, int(math.ceil(self.lockout_until - now)))
-            self.lock_feedback_msg = f"Gesperrt ({rem}s warten)"
+            self.lock_feedback_msg = i18n.t(self.ui_lang, "lock_locked_wait", sec=rem)
             return (True, False)
 
         if len(drag_nodes) < pattern_lock.MIN_PATTERN_NODES:
-            self.lock_feedback_msg = f"Mindestens {pattern_lock.MIN_PATTERN_NODES} Punkte verbinden"
+            self.lock_feedback_msg = i18n.t(self.ui_lang, "lock_min_nodes", n=pattern_lock.MIN_PATTERN_NODES)
             return (True, False)
 
         if pattern_lock.verify_pattern(drag_nodes, self.lock_hash):
@@ -667,15 +688,15 @@ class TouchDashboardApp:
             if pending is not None:
                 redraw, _flash = self.handle_gesture(*pending)
                 return (redraw or True, True)
-            self.last_action = f"Entsperrt ({self.lock_timeout_sec}s)"
+            self.last_action = i18n.t(self.ui_lang, "lock_unlocked", sec=self.lock_timeout_sec)
             return (True, True)
 
         self.failed_attempts += 1
         if self.failed_attempts >= 5:
             self.lockout_until = now + 30.0
-            self.lock_feedback_msg = "5 Fehlversuche: 30s Sperre"
+            self.lock_feedback_msg = i18n.t(self.ui_lang, "lock_lockout")
         else:
-            self.lock_feedback_msg = f"Falsches Muster ({self.failed_attempts}/5)"
+            self.lock_feedback_msg = i18n.t(self.ui_lang, "lock_wrong", n=self.failed_attempts)
         return (True, False)
 
     def _draw_lock_fb(
@@ -699,6 +720,7 @@ class TouchDashboardApp:
             show_lines=show_lines,
             error_msg=error_msg,
             allow_cancel=allow_cancel,
+            lang=self.ui_lang,
         )
         cmd = [self.fbink_bin, "-q"]
         if flash:
@@ -710,7 +732,7 @@ class TouchDashboardApp:
     def run_pattern_enrollment(self) -> int:
         """Interactive 2-step 3x3 pattern setup directly on the Kindle touchscreen."""
         if libevdev is None:
-            raise RuntimeError("libevdev ist auf diesem System nicht verfügbar")
+            raise RuntimeError("libevdev is not available on this system")
 
         first_seq: Optional[List[int]] = None
         err_msg = ""
@@ -728,9 +750,9 @@ class TouchDashboardApp:
 
             def redraw_enroll(flash: bool = True) -> None:
                 step = "1/2" if first_seq is None else "2/2"
-                sub = "Neues 3x3-Muster zeichnen" if first_seq is None else "Muster zur Bestätigung erneut zeichnen"
+                sub = i18n.t(self.ui_lang, "enroll_sub_1" if first_seq is None else "enroll_sub_2")
                 self._draw_lock_fb(
-                    title=f"Muster festlegen ({step})",
+                    title=i18n.t(self.ui_lang, "enroll_title", step=step),
                     subtitle=sub,
                     drawn_nodes=(),
                     show_lines=False,
@@ -795,7 +817,7 @@ class TouchDashboardApp:
                                     return 1
 
                                 if len(seq) < pattern_lock.MIN_PATTERN_NODES:
-                                    err_msg = f"Mindestens {pattern_lock.MIN_PATTERN_NODES} Punkte verbinden"
+                                    err_msg = i18n.t(self.ui_lang, "lock_min_nodes", n=pattern_lock.MIN_PATTERN_NODES)
                                     redraw_enroll(flash=False)
                                     continue
 
@@ -803,8 +825,8 @@ class TouchDashboardApp:
                                     first_seq = seq
                                     err_msg = ""
                                     self._draw_lock_fb(
-                                        title="Muster festlegen (1/2)",
-                                        subtitle=f"Erfasst ({len(seq)} Punkte)",
+                                        title=i18n.t(self.ui_lang, "enroll_title", step="1/2"),
+                                        subtitle=i18n.t(self.ui_lang, "enroll_recorded", n=len(seq)),
                                         drawn_nodes=seq,
                                         show_lines=True,
                                         allow_cancel=False,
@@ -814,7 +836,7 @@ class TouchDashboardApp:
                                     redraw_enroll(flash=True)
                                 elif seq != first_seq:
                                     first_seq = None
-                                    err_msg = "Muster stimmt nicht überein"
+                                    err_msg = i18n.t(self.ui_lang, "enroll_mismatch")
                                     redraw_enroll(flash=True)
                                 else:
                                     new_hash = pattern_lock.hash_pattern(seq)
@@ -824,8 +846,8 @@ class TouchDashboardApp:
                                         self.cfg_path,
                                     )
                                     self._draw_lock_fb(
-                                        title="Muster gespeichert",
-                                        subtitle=f"Modus: {new_mode} · Bereit",
+                                        title=i18n.t(self.ui_lang, "enroll_saved_title"),
+                                        subtitle=i18n.t(self.ui_lang, "enroll_saved_sub", mode=new_mode),
                                         drawn_nodes=seq,
                                         show_lines=True,
                                         allow_cancel=False,
@@ -863,7 +885,7 @@ class TouchDashboardApp:
             subprocess.call(["killall", "-STOP", "awesome"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.paused_ui = True
         except Exception as exc:
-            self.logger.warning("EVIOCGRAB nicht erhalten (laeuft ohne Pause von awesome): %s", exc)
+            self.logger.warning("Failed to acquire EVIOCGRAB (running without awesome pause): %s", exc)
             self.grabbed_dev = None
             self.paused_ui = False
 
@@ -873,7 +895,7 @@ class TouchDashboardApp:
             try:
                 self.grabbed_dev.ungrab()
             except Exception as exc:
-                self.logger.debug("ungrab fehlgeschlagen: %s", exc)
+                self.logger.debug("ungrab failed: %s", exc)
             self.grabbed_dev = None
 
         if self.paused_ui:
@@ -899,7 +921,7 @@ class TouchDashboardApp:
             if os.path.exists(PID_FILE):
                 os.remove(PID_FILE)
         except Exception as exc:
-            self.logger.debug("Konnte PID-Datei nicht entfernen: %s", exc)
+            self.logger.debug("Failed to remove PID file: %s", exc)
 
     def run_self_test(self) -> int:
         """Verify live Lovelace sync, states, history, swipe gestures, and render all views."""
@@ -924,7 +946,7 @@ class TouchDashboardApp:
             hmap = self.load_view_history(force=True)
             hist_total += sum(len(v) for v in hmap.values())
             page_path = f"/tmp/ha_page_{idx}.png"
-            self.last_action = f"Self-Test Ansicht {idx + 1}/{len(self.views)}"
+            self.last_action = i18n.t(self.ui_lang, "selftest_view", idx=idx + 1, total=len(self.views))
             self.render_current(out_path=page_path, flash=(idx == 0))
             with Image.open(page_path) as im:
                 ok = (im.size == (self.width, self.height)) and (im.mode == "L")
@@ -933,7 +955,7 @@ class TouchDashboardApp:
         results.append(("history_points", hist_total > 0, f"points={hist_total}"))
 
         self.view_idx = 0
-        self.last_action = "Bereit — Wischen oder Tippen"
+        self.last_action = i18n.t(self.ui_lang, "ready")
         self.render_current(out_path=OUT_PNG, flash=True)
 
         for name, ok, detail in results:
@@ -943,7 +965,7 @@ class TouchDashboardApp:
     def run_loop(self) -> None:
         """Main blocking event loop handling swipe, tap, HTTP API commands, and HA refresh."""
         if libevdev is None:
-            raise RuntimeError("libevdev ist auf diesem System nicht verfügbar")
+            raise RuntimeError("libevdev is not available on this system")
 
         def current_refresh_sec() -> int:
             try:
@@ -965,7 +987,7 @@ class TouchDashboardApp:
         signal.signal(signal.SIGTERM, stop_handler)
         signal.signal(signal.SIGINT, stop_handler)
 
-        self.logger.info("Touch-Dashboard gestartet (PID=%s, Intervall=%ss)", os.getpid(), current_refresh_sec())
+        self.logger.info("Touch dashboard started (PID=%s, interval=%ss, lang=%s)", os.getpid(), current_refresh_sec(), self.ui_lang)
         self.load_data(force_config=True, force_history=True)
         self._refresh_status_snapshot()
 
@@ -996,7 +1018,7 @@ class TouchDashboardApp:
                 )
                 self._mdns.start()
             except Exception as exc:
-                self.logger.warning("mDNS-Announcer Start fehlgeschlagen: %s", exc)
+                self.logger.warning("mDNS announcer start failed: %s", exc)
                 self._mdns = None
 
         fd = open(self.touch_device, "rb")
@@ -1134,7 +1156,7 @@ class TouchDashboardApp:
                 except BlockingIOError:
                     pass
                 except libevdev.EventsDroppedException:
-                    self.logger.debug("Input-Events verworfen (EventsDroppedException)")
+                    self.logger.debug("Input events dropped (EventsDroppedException)")
         finally:
             if self._mdns is not None:
                 self._mdns.stop()
@@ -1154,19 +1176,26 @@ class TouchDashboardApp:
                 fd.close()
             except Exception:
                 pass
-            self.logger.info("Touch-Dashboard beendet")
+            self.logger.info("Touch dashboard exited")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Kindle PW2 Interactive HA Touch Dashboard")
+    parser = argparse.ArgumentParser(description="Kindle Interactive HA Touch Dashboard")
     parser.add_argument("--render-only", action="store_true", help="Fetch HA data, render view 0, and exit")
     parser.add_argument("--self-test", action="store_true", help="Run automated HA sync, swipe, and render self-test")
     parser.add_argument("--set-pattern", action="store_true", help="Draw and save a new 3x3 lock pattern on screen")
     parser.add_argument("--set-pattern-seq", default="", help="Set 3x3 pattern non-interactively (e.g. 1-2-3-6-9)")
     parser.add_argument("--clear-pattern", action="store_true", help="Remove configured 3x3 lock pattern and disable lock")
+    parser.add_argument("--set-lang", default="", help="Set display language (en, de, or toggle)")
     args = parser.parse_args()
 
     app = TouchDashboardApp()
+    if args.set_lang:
+        req = args.set_lang.strip().lower()
+        target_lang = ("de" if app.ui_lang == "en" else "en") if req == "toggle" else common.validate_ui_lang(req)
+        common.update_config_values({"UI_LANG": target_lang}, app.cfg_path)
+        print(f"UI_LANG={target_lang}")
+        sys.exit(0)
     if args.clear_pattern:
         common.update_config_values({"LOCK_PATTERN_HASH": "", "LOCK_MODE": "off"}, app.cfg_path)
         print("Pattern removed (LOCK_MODE=off)")

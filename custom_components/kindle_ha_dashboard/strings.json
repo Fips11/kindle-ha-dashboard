@@ -2,83 +2,90 @@
   "config": {
     "step": {
       "user": {
-        "title": "Kindle HA E-Ink Dashboard verbinden",
-        "description": "Verbindung zum lokalen HTTP-Endpunkt auf dem Kindle PW2 konfigurieren.",
+        "title": "Connect Kindle HA E-Ink Dashboard",
+        "description": "Configure the connection to the local HTTP endpoint on your Kindle.",
         "data": {
-          "host": "Host / IP-Adresse",
-          "port": "API-Port",
-          "access_token": "API-Token (optional)"
+          "host": "Host / IP Address",
+          "port": "API Port",
+          "access_token": "API Token (optional)"
         }
       },
       "zeroconf_confirm": {
-        "title": "Kindle gefunden: {name}",
-        "description": "Möchtest du **{name}** (`{host}:{port}`) zu Home Assistant hinzufügen?",
+        "title": "Kindle discovered: {name}",
+        "description": "Do you want to add **{name}** (`{host}:{port}`) to Home Assistant?",
         "data": {
-          "access_token": "API-Token (optional)"
+          "access_token": "API Token (optional)"
         }
       },
       "reconfigure": {
-        "title": "Kindle-Verbindung neu konfigurieren",
+        "title": "Reconfigure Kindle connection",
         "data": {
-          "host": "Host / IP-Adresse",
-          "port": "API-Port",
-          "access_token": "API-Token (optional)"
+          "host": "Host / IP Address",
+          "port": "API Port",
+          "access_token": "API Token (optional)"
         }
       }
     },
     "error": {
-      "cannot_connect": "Verbindung zum Kindle fehlgeschlagen (/api/status nicht erreichbar)."
+      "cannot_connect": "Failed to connect to Kindle (/api/status unreachable)."
     },
     "abort": {
-      "already_configured": "Dieser Kindle ist bereits konfiguriert.",
-      "cannot_connect": "Gefundener Kindle antwortet nicht unter /api/status.",
-      "reconfigure_successful": "Die Konfiguration wurde erfolgreich aktualisiert.",
-      "unique_id_mismatch": "Die Geräte-ID stimmt nicht mit dem bestehenden Eintrag überein."
+      "already_configured": "This Kindle device is already configured.",
+      "cannot_connect": "Discovered Kindle did not respond on /api/status.",
+      "reconfigure_successful": "Configuration successfully updated.",
+      "unique_id_mismatch": "Device ID does not match the existing entry."
     }
   },
   "entity": {
     "sensor": {
-      "battery": { "name": "Akku" },
-      "battery_voltage": { "name": "Akkuspannung" },
-      "battery_current": { "name": "Akkustrom" },
-      "wifi_signal": { "name": "WLAN-Signal" },
-      "active_view": { "name": "Aktive Ansicht" },
-      "last_sync": { "name": "Letzter Sync" },
-      "ip_address": { "name": "IP-Adresse" }
+      "battery": { "name": "Battery" },
+      "battery_voltage": { "name": "Battery voltage" },
+      "battery_current": { "name": "Battery current" },
+      "wifi_signal": { "name": "Wi-Fi signal" },
+      "active_view": { "name": "Active view" },
+      "last_sync": { "name": "Last sync" },
+      "ip_address": { "name": "IP address" }
     },
     "binary_sensor": {
-      "charging": { "name": "Lädt" },
-      "dashboard_active": { "name": "Dashboard aktiv" },
-      "unlocked": { "name": "Mustersperre" }
+      "charging": { "name": "Charging" },
+      "dashboard_active": { "name": "Dashboard active" },
+      "unlocked": { "name": "Pattern lock" }
     },
     "light": {
       "frontlight": { "name": "Frontlight" }
     },
     "select": {
-      "active_view_select": { "name": "Ansicht" },
+      "active_view_select": { "name": "View" },
       "lock_mode": {
-        "name": "Sperrmodus",
+        "name": "Lock mode",
         "state": {
-          "off": "Aus",
-          "control": "Nur Schalten",
-          "full": "Komplett"
+          "off": "Off",
+          "control": "Controls only",
+          "full": "Full screen"
+        }
+      },
+      "ui_language": {
+        "name": "Display language",
+        "state": {
+          "en": "English",
+          "de": "German"
         }
       }
     },
     "number": {
-      "refresh_interval": { "name": "Aktualisierungsintervall" },
-      "lock_timeout": { "name": "Sperr-Timeout" }
+      "refresh_interval": { "name": "Refresh interval" },
+      "lock_timeout": { "name": "Lock timeout" }
     },
     "text": {
-      "dashboard_path": { "name": "Dashboard-Pfad" }
+      "dashboard_path": { "name": "Dashboard path" }
     },
     "switch": {
       "autostart": { "name": "Autostart" }
     },
     "button": {
-      "refresh": { "name": "Jetzt aktualisieren" },
-      "full_refresh": { "name": "Full E-Ink Refresh" },
-      "lock_now": { "name": "Jetzt sperren" }
+      "refresh": { "name": "Refresh now" },
+      "full_refresh": { "name": "Full E-Ink refresh" },
+      "lock_now": { "name": "Lock now" }
     }
   }
 }

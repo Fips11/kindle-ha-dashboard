@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from PIL import Image, ImageDraw
 
 import common
+import i18n
 
 HASH_RE = re.compile(r"^sha256\$([0-9a-f]{16})\$([0-9a-f]{64})$")
 MIN_PATTERN_NODES = 4
@@ -55,16 +56,16 @@ def parse_pattern_str(raw: str) -> List[int]:
     """Parse pattern string like '1-2-3-6-9' or '12369' into normalized node sequence."""
     digits = [int(ch) for ch in str(raw or "") if ch.isdigit()]
     if len(digits) != len(re.sub(r"[\s,\-]+", "", str(raw or ""))):
-        raise ValueError("Muster darf nur Ziffern 1-9 (z. B. 1-2-3-6-9) enthalten")
+        raise ValueError("Pattern must contain digits 1-9 only (e.g. 1-2-3-6-9)")
     seq: List[int] = []
     for d in digits:
         if not (1 <= d <= 9):
-            raise ValueError("Muster-Knoten müssen zwischen 1 und 9 liegen")
+            raise ValueError("Pattern nodes must be between 1 and 9")
         if d in seq:
-            raise ValueError("Jeder Punkt darf nur einmal verwendet werden")
+            raise ValueError("Each dot may only be used once")
         seq = append_node(seq, d)
     if len(seq) < MIN_PATTERN_NODES:
-        raise ValueError(f"Muster benötigt mindestens {MIN_PATTERN_NODES} Punkte")
+        raise ValueError(f"Pattern requires at least {MIN_PATTERN_NODES} dots")
     return seq
 
 
@@ -72,7 +73,7 @@ def hash_pattern(seq: Sequence[int], salt: Optional[str] = None) -> str:
     """Hash a validated 3x3 pattern using salted SHA-256."""
     norm = [int(n) for n in seq]
     if len(norm) < MIN_PATTERN_NODES or len(set(norm)) != len(norm) or any(not (1 <= n <= 9) for n in norm):
-        raise ValueError(f"Ungültiges Muster (mindestens {MIN_PATTERN_NODES} eindeutige Punkte 1-9)")
+        raise ValueError(f"Invalid pattern (at least {MIN_PATTERN_NODES} unique dots 1-9 required)")
     use_salt = salt if (salt and re.fullmatch(r"[0-9a-f]{16}", salt)) else os.urandom(8).hex()
     joined = "-".join(str(n) for n in norm)
     digest = hashlib.sha256(f"{use_salt}:{joined}".encode("utf-8")).hexdigest()
@@ -166,6 +167,7 @@ def render_lock_screen(
     error_msg: str = "",
     telemetry: Optional[Dict[str, Any]] = None,
     allow_cancel: bool = True,
+    lang: str = i18n.DEFAULT_LANG,
 ) -> List[Tuple[str, Tuple[int, int, int, int], Any]]:
     """Render a high-contrast 3x3 E-Ink pattern lock screen and return hit boxes."""
     layout = grid_layout(width, height)
@@ -197,7 +199,8 @@ def render_lock_screen(
 
     if telemetry:
         fl_max = telemetry.get("fl_max", 24)
-        meta_txt = f"Akku {telemetry.get('batt', '?')} · FL {telemetry.get('fl', '?')}/{fl_max}"
+        batt_lbl = i18n.t(lang, "battery_short")
+        meta_txt = f"{batt_lbl} {telemetry.get('batt', '?')} · FL {telemetry.get('fl', '?')}/{fl_max}"
         draw.text((pad_x, hdr_h - s(24)), meta_txt, font=f_meta, fill=215)
 
     # Instruction & optional error banner
@@ -239,7 +242,7 @@ def render_lock_screen(
     if allow_cancel:
         bx0, by0, bx1, by1 = layout["cancel_rect"]
         draw.rectangle([bx0, by0, bx1, by1], fill=242, outline=0, width=s(2))
-        clbl = "Abbrechen"
+        clbl = i18n.t(lang, "cancel")
         clw = draw.textlength(clbl, font=f_btn)
         draw.text((bx0 + ((bx1 - bx0) - clw) / 2, by0 + ((by1 - by0) - s(20)) / 2), clbl, font=f_btn, fill=0)
         hit_boxes.append(("cancel", (bx0, by0, bx1, by1), None))
