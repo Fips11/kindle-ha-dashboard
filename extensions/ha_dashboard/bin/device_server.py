@@ -375,14 +375,18 @@ class KindleApiServer:
                 if self.path.split("?", 1)[0] != "/api/control":
                     self._send_json(404, {"error": "not_found"})
                     return
-                if not self._check_auth():
-                    self._send_json(401, {"error": "unauthorized"})
-                    return
-
                 try:
                     length = int(self.headers.get("Content-Length") or "0")
                 except ValueError:
                     self._send_json(400, {"error": "invalid_content_length"})
+                    return
+                if not self._check_auth():
+                    if 0 < length <= 16384:
+                        try:
+                            self.rfile.read(length)
+                        except Exception:
+                            pass
+                    self._send_json(401, {"error": "unauthorized"})
                     return
                 if length <= 0 or length > 16384:
                     self._send_json(400, {"error": "invalid_payload_size"})

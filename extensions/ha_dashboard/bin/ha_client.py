@@ -153,8 +153,8 @@ def fetch_lovelace_config(
     port = parsed.port or (443 if use_tls else 80)
     ws_path = (parsed.path.rstrip("/") or "") + "/api/websocket"
 
-    raw_sock = None
-    sock = None
+    raw_sock: Optional[socket.socket] = None
+    sock: Optional[socket.socket] = None
     try:
         raw_sock = socket.create_connection((host, port), timeout=timeout)
         raw_sock.settimeout(timeout)

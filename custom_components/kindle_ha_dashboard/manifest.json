@@ -1,6 +1,7 @@
 {
   "domain": "kindle_ha_dashboard",
   "name": "Kindle HA E-Ink Dashboard",
+  "categories": ["diy_makers"],
   "codeowners": ["@Fips11"],
   "config_flow": true,
   "documentation": "https://github.com/Fips11/kindle-ha-dashboard",
