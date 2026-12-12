@@ -27,6 +27,7 @@ from .const import (
     DEFAULT_PORT,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    format_host_for_url,
     is_ip_literal,
     normalize_ha_url,
     validate_dashboard_path,
@@ -113,7 +114,7 @@ async def async_fetch_kindle_status(
 ) -> dict[str, Any]:
     """Fetch live device status JSON from Kindle /api/status."""
     session = async_get_clientsession(hass)
-    url = f"http://{host}:{port}/api/status"
+    url = f"http://{format_host_for_url(host)}:{port}/api/status"
     try:
         async with asyncio.timeout(API_TIMEOUT), session.get(url) as resp:
             if resp.status == 403:
@@ -201,7 +202,7 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_send_control(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Send a control command to Kindle /api/control and update coordinator state."""
         session = async_get_clientsession(self.hass)
-        url = f"http://{self.host}:{self.port}/api/control"
+        url = f"http://{format_host_for_url(self.host)}:{self.port}/api/control"
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
@@ -266,7 +267,7 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     ) -> dict[str, Any]:
         """Push a gzipped Kindle extension archive to POST /api/update."""
         session = async_get_clientsession(self.hass)
-        url = f"http://{self.host}:{self.port}/api/update"
+        url = f"http://{format_host_for_url(self.host)}:{self.port}/api/update"
         headers: dict[str, str] = {
             "Content-Type": "application/gzip",
             "X-Update-Version": str(version or "").strip(),

@@ -30,7 +30,7 @@
         "data": {
           "host": "Host / IP-Adresse",
           "port": "API-Port",
-          "access_token": "API-Token (optional)"
+          "access_token": "API-Token (leer lassen zum Beibehalten)"
         }
       }
     },

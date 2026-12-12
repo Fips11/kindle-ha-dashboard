@@ -34,6 +34,14 @@ def is_ip_literal(host: str) -> bool:
         return False
 
 
+def format_host_for_url(host: str) -> str:
+    """Wrap raw IPv6 literals in brackets for use in http:// URLs."""
+    clean = str(host or "").strip()
+    if ":" in clean and not clean.startswith("["):
+        return f"[{clean}]"
+    return clean
+
+
 def normalize_ha_url(raw: str) -> str:
     """Validate and normalize an http(s) Home Assistant base URL."""
     clean = str(raw or "").strip().rstrip("/")

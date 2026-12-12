@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, format_host_for_url
 from .coordinator import KindleCoordinator
 
 
@@ -32,6 +32,6 @@ class KindleEntity(CoordinatorEntity[KindleCoordinator]):
             manufacturer="Amazon / KUAL",
             model=str(data.get("model") or "Kindle"),
             name=str(data.get("name") or "Kindle"),
-            sw_version=str(data.get("sw_version") or "1.8.1"),
-            configuration_url=f"http://{self.coordinator.host}:{self.coordinator.port}/api/status",
+            sw_version=str(data.get("sw_version") or "1.8.2"),
+            configuration_url=f"http://{format_host_for_url(self.coordinator.host)}:{self.coordinator.port}/api/status",
         )

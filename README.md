@@ -16,7 +16,7 @@ On the Kindle (FW 5.x):
 - NiLuJe Python 3 (`/mnt/us/python3`, provides Pillow, requests, certifi, and libevdev) and USBNetwork (bundles `fbink` with `Image=Yes` and optional SSH access): grab both from the [Snapshots of NiLuJe's hacks](https://www.mobileread.com/forums/showthread.php?t=225030) thread on MobileRead.
 - For troubleshooting, device-specific questions, or standalone FBInk builds, check the [MobileRead Kindle Developer's Corner](https://www.mobileread.com/forums/forumdisplay.php?f=150) and [NiLuJe/FBInk](https://github.com/NiLuJe/FBInk). You can check image support on the device with `fbink -v`.
 
-In Home Assistant (2025.1 or newer):
+In Home Assistant (2025.9 or newer):
 - A Long-Lived Access Token created under `Profile -> Security -> Long-Lived Access Tokens`, ideally for a dedicated non-admin user.
 - Any Lovelace dashboard (you can use the default `Overview` dashboard or create a dedicated `kindle-dashboard` under `Settings -> Dashboards`).
 - Optionally [HACS](https://hacs.xyz/) if you want to install the custom integration through the Home Assistant UI instead of copying files via SSH.
@@ -140,7 +140,7 @@ Home Assistant can already read telemetry and control the Kindle after step 2. T
 2. Open `Settings -> Devices & services -> Kindle HA E-Ink Dashboard` (or click `Kindle HA E-Ink Dashboard >` at the top left of the Kindle device page) and click `Configure`.
 3. Verify the prefilled `Home Assistant URL` (the integration auto-detects the LAN IPv4 address because Kindle BusyBox cannot resolve `.local` names), paste your token, pick a dashboard from the dropdown, and keep `Activate immediately on Kindle` enabled.
 
-The token is sent straight to `/mnt/us/extensions/ha_dashboard/ha_profiles.json` on the Kindle and is never saved in Home Assistant options or logged in the HA recorder/history (which is why it lives under `Configure` rather than as a text entity on the device page). You can also trigger the same push from automations using the `kindle_ha_dashboard.push_ha_profile` action.
+The token is sent straight to `/mnt/us/extensions/ha_dashboard/ha_profiles.json` on the Kindle and is never saved in Home Assistant options or logged in the HA recorder/history (which is why it lives under `Configure` rather than as a text entity on the device page). Administrators can also trigger the same push from automations using the admin-only `kindle_ha_dashboard.push_ha_profile` action.
 
 ### 4. Choose or Create a Dashboard
 
@@ -220,7 +220,7 @@ All saved profiles live in `/mnt/us/extensions/ha_dashboard/ha_profiles.json` on
 
 ## Pushing Kindle App Updates from Home Assistant
 
-Whenever you update this integration in HACS (or copy a new version into `custom_components/kindle_ha_dashboard/`), Home Assistant compares the bundled Kindle extension (`kindle_bundle.tar.gz`) against the Kindle's reported `sw_version` and shows a native `Update` entity (`Kindle app`) whenever a newer version is available.
+Whenever you update this integration in HACS (or copy a new version into `custom_components/kindle_ha_dashboard/`), Home Assistant compares the bundled Kindle extension (`kindle_bundle.tar.gz`, built deterministically from `extensions/ha_dashboard/` by `scripts/build_bundle.py` and verified byte-for-byte in CI tests) against the Kindle's reported `sw_version` and shows a native `Update` entity (`Kindle app`) whenever a newer version is available.
 
 1. On the Kindle, open `Menu -> Options` and turn on `Remote Update` (`ALLOW_REMOTE_UPDATE=1`, disabled by default).
 2. In Home Assistant, click `Install` on the Kindle's `Kindle app` update entity.

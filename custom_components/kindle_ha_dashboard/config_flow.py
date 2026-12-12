@@ -267,7 +267,8 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             host = _clean_host(user_input[CONF_HOST])
             port = int(user_input.get(CONF_PORT, DEFAULT_PORT))
-            token = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
+            raw_token = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
+            token = raw_token if raw_token else str(entry.data.get(CONF_ACCESS_TOKEN, "") or "").strip()
             try:
                 status = await async_fetch_kindle_status(self.hass, host, port)
             except HomeAssistantError:
@@ -284,9 +285,7 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(CONF_HOST, default=entry.data.get(CONF_HOST, "")): str,
                 vol.Required(CONF_PORT, default=entry.data.get(CONF_PORT, DEFAULT_PORT)): PORT_VALIDATOR,
-                vol.Optional(
-                    CONF_ACCESS_TOKEN, default=entry.data.get(CONF_ACCESS_TOKEN, "")
-                ): PASSWORD_SELECTOR,
+                vol.Optional(CONF_ACCESS_TOKEN, default=""): PASSWORD_SELECTOR,
             }
         )
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
