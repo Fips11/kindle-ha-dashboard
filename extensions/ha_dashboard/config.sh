@@ -37,6 +37,10 @@ API_TOKEN=""
 MDNS_ENABLED=1
 # Allow Home Assistant to push app updates over POST /api/update (0 = off, 1 = on; toggle in Menu -> Options)
 ALLOW_REMOTE_UPDATE=0
+# On-device 3D Wi-Fi tracking (burst5_tsf, Router = 0,0,0)
+WIFI_TRACKING_ENABLED=0
+WIFI_TRACKING_INTERVAL_SEC=60
+WIFI_TRACKING_SLEEP=0
 # Client IP filter: blacklist (allow all except blocked) | allowlist (approved IPs only)
 IP_FILTER_MODE="blacklist"
 ALLOWED_IPS=""

@@ -13,13 +13,23 @@ from homeassistant.helpers.service import async_register_admin_service
 
 from .const import (
     ATTR_ACTIVATE,
+    ATTR_AXIS_LOCK,
     ATTR_DEVICE_ID,
+    ATTR_DISTANCE_M,
     ATTR_HA_DASHBOARD_PATH,
     ATTR_HA_TOKEN,
     ATTR_HA_URL,
+    ATTR_IS_ROUTER,
+    ATTR_NAME,
+    ATTR_POINT_ID,
+    ATTR_X,
+    ATTR_Y,
+    ATTR_Z,
     DOMAIN,
     EVENT_TELEMETRY,
+    SERVICE_DELETE_WIFI_POINT,
     SERVICE_PUSH_HA_PROFILE,
+    SERVICE_UPDATE_WIFI_POINT,
 )
 from .coordinator import KindleConfigEntry, KindleCoordinator, async_resolve_default_ha_url
 
@@ -41,6 +51,27 @@ SERVICE_PUSH_HA_PROFILE_SCHEMA = vol.Schema(
         vol.Required(ATTR_HA_TOKEN): str,
         vol.Optional(ATTR_HA_DASHBOARD_PATH): str,
         vol.Optional(ATTR_ACTIVATE, default=True): bool,
+    }
+)
+
+SERVICE_UPDATE_WIFI_POINT_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_DEVICE_ID): str,
+        vol.Required(ATTR_POINT_ID): str,
+        vol.Optional(ATTR_NAME): str,
+        vol.Optional(ATTR_X): vol.Coerce(float),
+        vol.Optional(ATTR_Y): vol.Coerce(float),
+        vol.Optional(ATTR_Z): vol.Coerce(float),
+        vol.Optional(ATTR_DISTANCE_M): vol.Coerce(float),
+        vol.Optional(ATTR_AXIS_LOCK): vol.In(["none", "+x", "-x", "+y", "-y"]),
+        vol.Optional(ATTR_IS_ROUTER): bool,
+    }
+)
+
+SERVICE_DELETE_WIFI_POINT_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_DEVICE_ID): str,
+        vol.Required(ATTR_POINT_ID): str,
     }
 )
 
@@ -100,6 +131,38 @@ def _register_services(hass: HomeAssistant) -> None:
         schema=SERVICE_PUSH_HA_PROFILE_SCHEMA,
     )
 
+    async def _handle_update_wifi_point(call: ServiceCall) -> None:
+        coordinator = _resolve_coordinator(hass, call.data.get(ATTR_DEVICE_ID))
+        await coordinator.async_update_wifi_point(
+            point_id=str(call.data[ATTR_POINT_ID]),
+            name=call.data.get(ATTR_NAME),
+            x=call.data.get(ATTR_X),
+            y=call.data.get(ATTR_Y),
+            z=call.data.get(ATTR_Z),
+            distance_m=call.data.get(ATTR_DISTANCE_M),
+            axis_lock=call.data.get(ATTR_AXIS_LOCK),
+            is_router=call.data.get(ATTR_IS_ROUTER),
+        )
+
+    async def _handle_delete_wifi_point(call: ServiceCall) -> None:
+        coordinator = _resolve_coordinator(hass, call.data.get(ATTR_DEVICE_ID))
+        await coordinator.async_delete_wifi_point(point_id=str(call.data[ATTR_POINT_ID]))
+
+    if not hass.services.has_service(DOMAIN, SERVICE_UPDATE_WIFI_POINT):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_UPDATE_WIFI_POINT,
+            _handle_update_wifi_point,
+            schema=SERVICE_UPDATE_WIFI_POINT_SCHEMA,
+        )
+    if not hass.services.has_service(DOMAIN, SERVICE_DELETE_WIFI_POINT):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_DELETE_WIFI_POINT,
+            _handle_delete_wifi_point,
+            schema=SERVICE_DELETE_WIFI_POINT_SCHEMA,
+        )
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: KindleConfigEntry) -> bool:
     """Set up Kindle HA E-Ink Dashboard from a config entry."""
@@ -122,6 +185,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: KindleConfigEntry) -> b
         for e in hass.config_entries.async_entries(DOMAIN)
         if e.entry_id != entry.entry_id and e.state is ConfigEntryState.LOADED
     ]
-    if unloaded and not remaining and hass.services.has_service(DOMAIN, SERVICE_PUSH_HA_PROFILE):
-        hass.services.async_remove(DOMAIN, SERVICE_PUSH_HA_PROFILE)
+    if unloaded and not remaining:
+        for svc in (SERVICE_PUSH_HA_PROFILE, SERVICE_UPDATE_WIFI_POINT, SERVICE_DELETE_WIFI_POINT):
+            if hass.services.has_service(DOMAIN, svc):
+                hass.services.async_remove(DOMAIN, svc)
     return unloaded

@@ -1001,9 +1001,9 @@ class EinkDashboardRenderer:
                 ("menu_clients", i18n.t(self.lang, "menu_clients"), 255),
                 ("menu_open_options", i18n.t(self.lang, "menu_options_btn"), 244),
             ]
-            my = self._sy(248)
-            row_h = self._sy(114)
-            row_gap = self._sy(18)
+            my = self._sy(240)
+            row_h = self._sy(96)
+            row_gap = self._sy(14)
             for idx_m, (bid, blbl, bg) in enumerate(main_items):
                 row = idx_m // 2
                 col = idx_m % 2
@@ -1014,19 +1014,28 @@ class EinkDashboardRenderer:
                 draw.rectangle([bx0, by0_m, bx1, by1_m], fill=bg, outline=0, width=bw2)
                 lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(18))
                 lw = draw.textlength(lbl_fit, font=self.f_ctrl)
-                draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0_m + self._sy(44)), lbl_fit, font=self.f_ctrl, fill=0)
+                draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0_m + self._sy(35)), lbl_fit, font=self.f_ctrl, fill=0)
                 hit_boxes.append((bid, (bx0, by0_m, bx1, by1_m), None))
 
+            # 4b. Full-width Wi-Fi 3D Tracking button
+            wy0, wy1 = self._sy(462), self._sy(542)
+            draw.rectangle([margin_outer, wy0, self.width - margin_outer, wy1], fill=244, outline=0, width=bw2)
+            wifi_lbl = i18n.t(self.lang, "menu_wifi_btn")
+            wifi_fit = truncate_px(draw, wifi_lbl, self.f_ctrl, self.width - 2 * margin_outer - self._sx(24))
+            wlw = draw.textlength(wifi_fit, font=self.f_ctrl)
+            draw.text(((self.width - wlw) / 2, wy0 + self._sy(28)), wifi_fit, font=self.f_ctrl, fill=0)
+            hit_boxes.append(("menu_open_wifi", (margin_outer, wy0, self.width - margin_outer, wy1), None))
+
             # 5. Full-width Exit App (KUAL) button
-            ey0, ey1 = self._sy(520), self._sy(604)
+            ey0, ey1 = self._sy(560), self._sy(638)
             draw.rectangle([margin_outer, ey0, self.width - margin_outer, ey1], fill=232, outline=0, width=bw2)
             exit_lbl = i18n.t(self.lang, "menu_exit_kual")
             exit_fit = truncate_px(draw, exit_lbl, self.f_ctrl, self.width - 2 * margin_outer - self._sx(24))
             elw = draw.textlength(exit_fit, font=self.f_ctrl)
-            draw.text(((self.width - elw) / 2, ey0 + self._sy(30)), exit_fit, font=self.f_ctrl, fill=0)
+            draw.text(((self.width - elw) / 2, ey0 + self._sy(28)), exit_fit, font=self.f_ctrl, fill=0)
             hit_boxes.append(("menu_exit", (margin_outer, ey0, self.width - margin_outer, ey1), None))
 
-            ay0, ay1 = self._sy(636), self._sy(688)
+            ay0, ay1 = self._sy(658), self._sy(708)
             bottom_buttons = [
                 ("menu_refresh", i18n.t(self.lang, "btn_refresh"), 255),
                 ("menu_close", i18n.t(self.lang, "btn_back"), 232),
@@ -1112,6 +1121,294 @@ class EinkDashboardRenderer:
         by0, by1 = self._sy(924), self._sy(1008)
         gap_b = self._sx(10)
         half_w = (self.width - 2 * margin_outer - gap_b) // 2
+        for idx_b, (bid, blbl, bg) in enumerate(bottom_buttons):
+            bx0 = margin_outer + idx_b * (half_w + gap_b)
+            bx1 = self.width - margin_outer if idx_b == 1 else bx0 + half_w
+            draw.rectangle([bx0, by0, bx1, by1], fill=bg, outline=0, width=bw2)
+            lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(16))
+            lw = draw.textlength(lbl_fit, font=self.f_ctrl)
+            draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(30)), lbl_fit, font=self.f_ctrl, fill=0)
+            hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        common.atomic_write_bytes(out_path, buf.getvalue())
+        return hit_boxes
+
+    def render_wifi_tracking_screen(
+        self,
+        out_path: str,
+        wifi_info: Dict[str, Any],
+        telemetry: Dict[str, Any],
+        last_action: str = "",
+    ) -> List[HitBox]:
+        """Render the dedicated bundled Wi-Fi 3D Tracking & Calibration submenu."""
+        img = Image.new("L", (self.width, self.height), 255)
+        draw = ImageDraw.Draw(img)
+        hit_boxes: List[HitBox] = []
+
+        batt_word = i18n.t(self.lang, "battery_short")
+        fl_max = telemetry.get("fl_max", 24)
+        bw1 = self._s(1)
+        bw2 = self._s(2)
+        margin_outer = self._sx(16)
+        margin_c = self._sx(20)
+
+        # 1. Header
+        hdr_h = self._sy(72)
+        pad_x = self._sx(18)
+        draw.rectangle([0, 0, self.width, hdr_h], fill=0)
+        title_txt = i18n.t(self.lang, "menu_wifi_title")
+        draw.text((pad_x, self._sy(12)), truncate_px(draw, title_txt, self.f_h1, self._sx(440)), font=self.f_h1, fill=255)
+        draw.text(
+            (pad_x, self._sy(44)),
+            f"{batt_word} {telemetry.get('batt', '?')} · FL {telemetry.get('fl', '?')}/{fl_max}",
+            font=self.f_meta,
+            fill=215,
+        )
+        now_hm = time.strftime("%H:%M")
+        now_dm = time.strftime(i18n.t(self.lang, "date_fmt"))
+        cw = draw.textlength(now_hm, font=self.f_clock)
+        draw.text((self.width - pad_x - cw, self._sy(8)), now_hm, font=self.f_clock, fill=255)
+        dw = draw.textlength(now_dm, font=self.f_meta)
+        draw.text((self.width - pad_x - dw, self._sy(44)), now_dm, font=self.f_meta, fill=215)
+
+        # 2. Live 3D position status banner
+        pos = wifi_info.get("pos") or {}
+        enabled = bool(wifi_info.get("enabled", False))
+        cal_lvl = str(pos.get("calibration_level") or "uncalibrated")
+        state_key = (
+            "wifi_state_off"
+            if not enabled
+            else (
+                "wifi_state_full_3d"
+                if cal_lvl == "full_3d"
+                else ("wifi_state_partial_2d" if cal_lvl == "partial_2d" else "wifi_state_uncalibrated")
+            )
+        )
+        state_lbl = i18n.t(self.lang, state_key)
+        iy0, iy1 = self._sy(82), self._sy(130)
+        draw.rectangle([margin_outer, iy0, self.width - margin_outer, iy1], fill=244, outline=0, width=bw1)
+        if pos and pos.get("x") is not None:
+            pos_txt = i18n.t(
+                self.lang,
+                "wifi_pos_banner",
+                x=f"{float(pos['x']):.2f}",
+                y=f"{float(pos['y']):.2f}",
+                z=f"{float(pos['z']):.2f}",
+                dev=f"{float(pos.get('deviation_m', 0.0)):.2f}",
+                state=state_lbl,
+            )
+        else:
+            pos_txt = i18n.t(self.lang, "wifi_pos_none", state=state_lbl)
+        draw.text(
+            (margin_outer + self._sx(12), iy0 + self._sy(15)),
+            truncate_px(draw, pos_txt, self.f_small, self.width - 2 * margin_outer - self._sx(24)),
+            font=self.f_small,
+            fill=0,
+        )
+
+        # 3. Settings row (3 buttons: Track ON/OFF, Interval, Sleep Scan)
+        on_txt = i18n.t(self.lang, "badge_on")
+        off_txt = i18n.t(self.lang, "badge_off")
+        int_sec = int(wifi_info.get("interval_sec") or 60)
+        int_lbl = f"{int_sec}s" if int_sec < 60 else f"{int_sec // 60}m"
+        sleep_on = bool(wifi_info.get("sleep_enabled", False))
+
+        sy0, sy1 = self._sy(142), self._sy(210)
+        gap_s = self._sx(10)
+        w3 = (self.width - 2 * margin_outer - 2 * gap_s) // 3
+        top_btns = [
+            ("wifi_toggle_enabled", i18n.t(self.lang, "wifi_btn_track", state=on_txt if enabled else off_txt), 0 if enabled else 255),
+            ("wifi_cycle_interval", i18n.t(self.lang, "wifi_btn_interval", lbl=int_lbl), 255),
+            ("wifi_toggle_sleep", i18n.t(self.lang, "wifi_btn_sleep", state=on_txt if sleep_on else off_txt), 236 if sleep_on else 255),
+        ]
+        for idx_s, (bid, blbl, bg) in enumerate(top_btns):
+            bx0 = margin_outer + idx_s * (w3 + gap_s)
+            bx1 = self.width - margin_outer if idx_s == 2 else bx0 + w3
+            draw.rectangle([bx0, sy0, bx1, sy1], fill=bg, outline=0, width=bw2)
+            lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(12))
+            lw = draw.textlength(lbl_fit, font=self.f_ctrl)
+            draw.text((bx0 + (bx1 - bx0 - lw) / 2, sy0 + self._sy(22)), lbl_fit, font=self.f_ctrl, fill=255 if bg == 0 else 0)
+            hit_boxes.append((bid, (bx0, sy0, bx1, sy1), None))
+
+        # 4. Guided Capture Panel (either Active Capture Step or Idle Launch Controls)
+        cap = wifi_info.get("capture") or {}
+        cy0, cy1 = self._sy(224), self._sy(458)
+        draw.rectangle([margin_outer, cy0, self.width - margin_outer, cy1], fill=250, outline=0, width=bw2)
+
+        if cap.get("active"):
+            msg = str(cap.get("message") or "")
+            max_w = self.width - 2 * margin_outer - self._sx(28)
+            words = msg.split()
+            lines: List[str] = []
+            cur_line = ""
+            for w in words:
+                cand = (cur_line + " " + w).strip()
+                if draw.textlength(cand, font=self.f_ctrl) <= max_w or not cur_line:
+                    cur_line = cand
+                else:
+                    lines.append(cur_line)
+                    cur_line = w
+            if cur_line:
+                lines.append(cur_line)
+            for li, ln in enumerate(lines[:3]):
+                draw.text((margin_outer + self._sx(14), cy0 + self._sy(16 + li * 30)), ln, font=self.f_ctrl, fill=0)
+
+            phase = str(cap.get("phase") or "")
+            by_c0, by_c1 = self._sy(374), self._sy(444)
+            if phase == "waiting_step":
+                c_btns = [
+                    ("wifi_capture_next", i18n.t(self.lang, "wifi_btn_step_go"), 0),
+                    ("wifi_capture_cancel", i18n.t(self.lang, "cancel"), 232),
+                ]
+            elif phase == "waiting_upright":
+                c_btns = [
+                    ("wifi_capture_upright", i18n.t(self.lang, "wifi_btn_upright"), 255),
+                    ("wifi_capture_finish", i18n.t(self.lang, "wifi_btn_finish"), 0),
+                    ("wifi_capture_cancel", i18n.t(self.lang, "cancel"), 232),
+                ]
+            else:
+                c_btns = [("wifi_capture_cancel", i18n.t(self.lang, "cancel"), 232)]
+
+            n_cb = len(c_btns)
+            cb_gap = self._sx(10)
+            cb_w = (self.width - 2 * margin_outer - self._sx(28) - (n_cb - 1) * cb_gap) // n_cb
+            for i_cb, (bid, blbl, bg) in enumerate(c_btns):
+                bx0 = margin_outer + self._sx(14) + i_cb * (cb_w + cb_gap)
+                bx1 = self.width - margin_outer - self._sx(14) if i_cb == n_cb - 1 else bx0 + cb_w
+                draw.rectangle([bx0, by_c0, bx1, by_c1], fill=bg, outline=0, width=bw2)
+                lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(10))
+                lw = draw.textlength(lbl_fit, font=self.f_ctrl)
+                draw.text((bx0 + (bx1 - bx0 - lw) / 2, by_c0 + self._sy(22)), lbl_fit, font=self.f_ctrl, fill=255 if bg == 0 else 0)
+                hit_boxes.append((bid, (bx0, by_c0, bx1, by_c1), None))
+        else:
+            role_key = str(wifi_info.get("capture_role") or "none")
+            role_lbl_map = {
+                "none": "wifi_role_none",
+                "router": "wifi_role_router",
+                "+x": "wifi_role_px",
+                "-x": "wifi_role_nx",
+                "+y": "wifi_role_py",
+                "-y": "wifi_role_ny",
+            }
+            role_txt = i18n.t(self.lang, "wifi_role_btn", role=i18n.t(self.lang, role_lbl_map.get(role_key, "wifi_role_none")))
+            ry0, ry1 = self._sy(236), self._sy(292)
+            draw.rectangle([margin_outer + self._sx(12), ry0, self.width - margin_outer - self._sx(12), ry1], fill=255, outline=0, width=bw1)
+            r_fit = truncate_px(draw, role_txt, self.f_ctrl, self.width - 2 * margin_outer - self._sx(40))
+            rlw = draw.textlength(r_fit, font=self.f_ctrl)
+            draw.text(((self.width - rlw) / 2, ry0 + self._sy(16)), r_fit, font=self.f_ctrl, fill=0)
+            hit_boxes.append(("wifi_cycle_role", (margin_outer + self._sx(12), ry0, self.width - margin_outer - self._sx(12), ry1), None))
+
+            hint_txt = i18n.t(self.lang, "wifi_hint_setup")
+            draw.text(
+                (margin_outer + self._sx(14), self._sy(302)),
+                truncate_px(draw, hint_txt, self.f_small, self.width - 2 * margin_outer - self._sx(28)),
+                font=self.f_small,
+                fill=50,
+            )
+
+            gap_m = self._sx(12)
+            inner_x0 = margin_outer + self._sx(12)
+            inner_x1 = self.width - margin_outer - self._sx(12)
+            mw = (inner_x1 - inner_x0 - gap_m) // 2
+            my0, my1 = self._sy(334), self._sy(444)
+            cap_modes = [
+                ("wifi_start_simple", i18n.t(self.lang, "wifi_btn_simple"), i18n.t(self.lang, "wifi_btn_simple_sub"), 255),
+                ("wifi_start_rotation", i18n.t(self.lang, "wifi_btn_rot"), i18n.t(self.lang, "wifi_btn_rot_sub"), 240),
+            ]
+            for im, (bid, blbl, bsub, bg) in enumerate(cap_modes):
+                bx0 = inner_x0 + im * (mw + gap_m)
+                bx1 = inner_x1 if im == 1 else bx0 + mw
+                draw.rectangle([bx0, my0, bx1, my1], fill=bg, outline=0, width=bw2)
+                t_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(14))
+                tw = draw.textlength(t_fit, font=self.f_ctrl)
+                draw.text((bx0 + (bx1 - bx0 - tw) / 2, my0 + self._sy(24)), t_fit, font=self.f_ctrl, fill=0)
+                s_fit = truncate_px(draw, bsub, self.f_small, (bx1 - bx0) - self._sx(14))
+                sw = draw.textlength(s_fit, font=self.f_small)
+                draw.text((bx0 + (bx1 - bx0 - sw) / 2, my0 + self._sy(64)), s_fit, font=self.f_small, fill=55)
+                hit_boxes.append((bid, (bx0, my0, bx1, my1), None))
+
+        # 5. Recorded Points Table (variable count, paginated 4 per page, visible type + Delete button)
+        pts: List[Dict[str, Any]] = list(wifi_info.get("points") or [])
+        page_idx = max(0, int(wifi_info.get("points_page") or 0))
+        per_page = 4
+        total_pages = max(1, (len(pts) + per_page - 1) // per_page)
+        page_idx = min(page_idx, total_pages - 1)
+        vis_pts = pts[page_idx * per_page : (page_idx + 1) * per_page]
+
+        ly = self._sy(474)
+        hdr_lbl = f"Points ({len(pts)}) · {page_idx + 1}/{total_pages}" if self.lang == "en" else f"Messpunkte ({len(pts)}) · {page_idx + 1}/{total_pages}"
+        draw.text((margin_outer, ly), hdr_lbl, font=self.f_meta, fill=40)
+        if total_pages > 1:
+            pbtn_w = self._sx(68)
+            pbtn_h = self._sy(32)
+            px_next = self.width - margin_outer - pbtn_w
+            px_prev = px_next - self._sx(8) - pbtn_w
+            for p_act, p_sym, px0 in (("wifi_pts_prev", "«", px_prev), ("wifi_pts_next", "»", px_next)):
+                draw.rectangle([px0, ly - self._sy(4), px0 + pbtn_w, ly - self._sy(4) + pbtn_h], fill=244, outline=0, width=bw1)
+                sw = draw.textlength(p_sym, font=self.f_ctrl)
+                draw.text((px0 + (pbtn_w - sw) / 2, ly - self._sy(2)), p_sym, font=self.f_ctrl, fill=0)
+                hit_boxes.append((p_act, (px0, ly - self._sy(4), px0 + pbtn_w, ly - self._sy(4) + pbtn_h), None))
+
+        row_y = self._sy(512)
+        row_h = self._sy(84)
+        row_gap = self._sy(10)
+        del_w = self._sx(104)
+        del_lbl = i18n.t(self.lang, "wifi_btn_delete")
+        mode_map = {
+            "simple": i18n.t(self.lang, "wifi_mode_simple"),
+            "rotation_90": i18n.t(self.lang, "wifi_mode_rot90"),
+            "rotation_90_upright": i18n.t(self.lang, "wifi_mode_rot90u"),
+        }
+
+        if not vis_pts:
+            draw.rectangle([margin_outer, row_y, self.width - margin_outer, row_y + row_h], fill=248, outline=150, width=bw1)
+            empty_txt = i18n.t(self.lang, "wifi_pts_empty")
+            draw.text((margin_outer + self._sx(14), row_y + self._sy(30)), truncate_px(draw, empty_txt, self.f_small, self.width - 2 * margin_outer - self._sx(28)), font=self.f_small, fill=60)
+        else:
+            for ip, pt in enumerate(vis_pts):
+                ry_p0 = row_y + ip * (row_h + row_gap)
+                ry_p1 = ry_p0 + row_h
+                draw.rectangle([margin_outer, ry_p0, self.width - margin_outer, ry_p1], fill=255, outline=0, width=bw1)
+                m_lbl = mode_map.get(str(pt.get("mode", "simple")), "Simple")
+                ax_tag = ""
+                if pt.get("is_router"):
+                    ax_tag = " · [0,0,0]"
+                elif pt.get("axis_lock") and pt.get("axis_lock") != "none":
+                    ax_tag = f" · [{pt['axis_lock']}]"
+                line1 = f"{pt.get('name', pt.get('id'))}  [{m_lbl}]{ax_tag}"
+                if pt.get("x") is not None and pt.get("y") is not None:
+                    z_v = pt.get("z") if pt.get("z") is not None else 0.0
+                    line2 = f"X={float(pt['x']):.2f}m  Y={float(pt['y']):.2f}m  Z={float(z_v):.2f}m  ({pt.get('bursts', 1)}×)"
+                else:
+                    line2 = f"HA: x/y/z offen · {pt.get('bursts', 1)} Bursts"
+                txt_max = self.width - 2 * margin_outer - del_w - self._sx(26)
+                draw.text((margin_outer + self._sx(12), ry_p0 + self._sy(12)), truncate_px(draw, line1, self.f_ctrl, txt_max), font=self.f_ctrl, fill=0)
+                draw.text((margin_outer + self._sx(12), ry_p0 + self._sy(48)), truncate_px(draw, line2, self.f_small, txt_max), font=self.f_small, fill=60)
+
+                dx1 = self.width - margin_outer - self._sx(8)
+                dx0 = dx1 - del_w
+                dy0 = ry_p0 + self._sy(14)
+                dy1 = ry_p1 - self._sy(14)
+                draw.rectangle([dx0, dy0, dx1, dy1], fill=232, outline=0, width=bw1)
+                dlw = draw.textlength(del_lbl, font=self.f_small)
+                draw.text((dx0 + (del_w - dlw) / 2, dy0 + self._sy(16)), del_lbl, font=self.f_small, fill=0)
+                hit_boxes.append(("wifi_delete_point", (dx0, dy0, dx1, dy1), str(pt.get("id") or "")))
+
+        # 6. Status Toast + Bottom Bar
+        toast_line_y = self._sy(892)
+        toast_txt_y = self._sy(897)
+        draw.line([(margin_outer, toast_line_y), (self.width - margin_outer, toast_line_y)], fill=130, width=1)
+        draw.text((margin_c, toast_txt_y), truncate_px(draw, last_action, self.f_small, self.width - 2 * margin_c), font=self.f_small, fill=40)
+
+        by0, by1 = self._sy(924), self._sy(1008)
+        gap_b = self._sx(10)
+        half_w = (self.width - 2 * margin_outer - gap_b) // 2
+        bottom_buttons = [
+            ("menu_back_main", i18n.t(self.lang, "menu_back_main"), 255),
+            ("menu_close", i18n.t(self.lang, "btn_back"), 232),
+        ]
         for idx_b, (bid, blbl, bg) in enumerate(bottom_buttons):
             bx0 = margin_outer + idx_b * (half_w + gap_b)
             bx1 = self.width - margin_outer if idx_b == 1 else bx0 + half_w

@@ -8,11 +8,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import WIFI_INTERVAL_MAP
 from .coordinator import KindleConfigEntry, KindleCoordinator, get_ha_dashboards
 from .entity import KindleEntity
 
 LOCK_MODE_OPTIONS = ["off", "control", "full"]
 UI_LANG_OPTIONS = ["en", "de"]
+WIFI_INTERVAL_OPTIONS = list(WIFI_INTERVAL_MAP.keys())
 
 
 async def async_setup_entry(
@@ -29,6 +31,7 @@ async def async_setup_entry(
             KindleSleepDashboardSelect(coordinator),
             KindleLockModeSelect(coordinator),
             KindleLanguageSelect(coordinator),
+            KindleWifiIntervalSelect(coordinator),
         ]
     )
 
@@ -172,3 +175,33 @@ class KindleLanguageSelect(KindleEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.async_send_control({"action": "set_config", "ui_lang": option})
+
+
+class KindleWifiIntervalSelect(KindleEntity, SelectEntity):
+    """Select normal-mode Wi-Fi 3D tracking interval (15s up to 60m)."""
+
+    _attr_translation_key = "wifi_tracking_interval"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_options = WIFI_INTERVAL_OPTIONS
+    _attr_icon = "mdi:timer-outline"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "wifi_tracking_interval")
+
+    @property
+    def current_option(self) -> str | None:
+        sec = (self.coordinator.data or {}).get("wifi_tracking_interval_sec")
+        if sec is None:
+            return "60s"
+        try:
+            iv = int(sec)
+        except (TypeError, ValueError):
+            return "60s"
+        for lbl, val in WIFI_INTERVAL_MAP.items():
+            if val == iv:
+                return lbl
+        return min(WIFI_INTERVAL_MAP.items(), key=lambda kv: abs(kv[1] - iv))[0]
+
+    async def async_select_option(self, option: str) -> None:
+        sec = WIFI_INTERVAL_MAP.get(option, 60)
+        await self.coordinator.async_send_control({"action": "set_wifi_tracking", "interval_sec": sec})

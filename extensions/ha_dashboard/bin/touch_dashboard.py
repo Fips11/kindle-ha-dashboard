@@ -41,6 +41,8 @@ import eink_renderer  # noqa: E402
 import ha_client  # noqa: E402
 import i18n  # noqa: E402
 import pattern_lock  # noqa: E402
+import wifi_locator  # noqa: E402
+import wifi_scanner  # noqa: E402
 
 WIDTH = eink_renderer.WIDTH
 HEIGHT = eink_renderer.HEIGHT
@@ -58,7 +60,7 @@ HISTORY_CACHE_MAX_ENTRIES = 16
 
 UPDATE_MAX_FILES = 64
 UPDATE_MAX_UNPACKED_BYTES = 8 * 1024 * 1024
-UPDATE_PROTECTED_FILES = frozenset({"config.sh", "ha_profiles.json", "autostart", ".env", ".env.example"})
+UPDATE_PROTECTED_FILES = frozenset({"config.sh", "ha_profiles.json", "wifi_points.json", "autostart", ".env", ".env.example"})
 _UPDATE_ALLOWED_FILE_RE = re.compile(
     r"^(?:config\.xml|menu\.json|bin/[A-Za-z0-9_.-]+\.(?:py|sh)|fonts/[A-Za-z0-9_.-]+\.(?:ttf|otf))$"
 )
@@ -303,6 +305,27 @@ class TouchDashboardApp:
         self._ip = ip
         self._mac = mac
         self._device_id = device_server.get_device_id(mac)
+        # Modular on-device 3D Wi-Fi tracking (Router = 0,0,0)
+        self.wifi_tracking_enabled = str(self.cfg.get("WIFI_TRACKING_ENABLED", "0")).strip() == "1"
+        try:
+            self.wifi_tracking_interval_sec = wifi_locator.validate_tracking_interval(
+                self.cfg.get("WIFI_TRACKING_INTERVAL_SEC", "60")
+            )
+        except Exception:
+            self.wifi_tracking_interval_sec = 60
+        self.wifi_tracking_sleep = str(self.cfg.get("WIFI_TRACKING_SLEEP", "0")).strip() == "1"
+        self.wifi_scanner = wifi_scanner.WifiScanner(iface=self._wlan_iface)
+        wifi_pts_path = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "wifi_points.json")
+        self.wifi_locator = wifi_locator.WifiLocator(points_file=wifi_pts_path)
+        self._wifi_lock = threading.Lock()
+        self._wifi_capture_role = "none"  # none | router | +x | -x | +y | -y
+        self._wifi_points_page = 0
+        self._wifi_capture: Dict[str, Any] = {"active": False}
+        self._wifi_capture_stop = threading.Event()
+        self._wifi_redraw_pending = False
+        self._wifi_tracker_stop = threading.Event()
+        self._wifi_tracker_wake = threading.Event()
+        self._wifi_tracker_thread: Optional[threading.Thread] = None
         self.logger.info(
             "Hardware detected: %s (%sx%s), fbink=%s, touch=%s bounds=%s, wlan=%s",
             self.model_name,
@@ -670,11 +693,227 @@ class TouchDashboardApp:
             return True
         return False
 
+    def _wake_main_loop(self, wifi_redraw: bool = False) -> None:
+        if wifi_redraw:
+            self._wifi_redraw_pending = True
+        if self._wake_w is not None:
+            try:
+                os.write(self._wake_w, b"w")
+            except OSError:
+                pass
+
+    def _push_wifi_event_to_ha(
+        self,
+        fix: Optional[Dict[str, Any]] = None,
+        captured_point: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Push latest on-device 3D Wi-Fi fix and/or captured point summary to HA."""
+        base_url = str(self.cfg.get("HA_URL") or "").strip()
+        token = str(self.cfg.get("HA_TOKEN") or "").strip()
+        if not base_url or not token or not self._device_id:
+            return False
+        payload: Dict[str, Any] = {
+            "device_id": self._device_id,
+            "wifi_tracking_enabled": bool(self.wifi_tracking_enabled),
+            "wifi_tracking_interval_sec": int(self.wifi_tracking_interval_sec),
+            "wifi_tracking_sleep": bool(self.wifi_tracking_sleep),
+            "wifi_points": self.wifi_locator.list_points_summary(),
+            "wifi_device_char": dict(self.wifi_locator.device_char),
+        }
+        if fix is not None:
+            payload["wifi_pos"] = dict(fix)
+        if captured_point is not None:
+            payload["wifi_point_captured"] = dict(captured_point)
+        try:
+            ha_client.fire_event(base_url, token, TELEMETRY_EVENT, payload, timeout=5.0)
+            return True
+        except Exception as exc:
+            self.logger.debug("Failed pushing Wi-Fi 3D telemetry to HA: %s", exc)
+            return False
+
+    def _start_wifi_tracker(self) -> None:
+        if self._wifi_tracker_thread is not None:
+            return
+        self._wifi_tracker_stop.clear()
+        self._wifi_tracker_thread = threading.Thread(
+            target=self._wifi_tracker_loop, name="wifi-3d-tracker", daemon=True
+        )
+        self._wifi_tracker_thread.start()
+
+    def _stop_wifi_tracker(self) -> None:
+        self._wifi_capture_stop.set()
+        self._wifi_tracker_stop.set()
+        self._wifi_tracker_wake.set()
+        if self._wifi_tracker_thread is not None:
+            self._wifi_tracker_thread.join(timeout=2.0)
+            self._wifi_tracker_thread = None
+
+    def _wifi_tracker_loop(self) -> None:
+        """Periodic background burst5_tsf tracking thread (non-blocking for E-Ink UI)."""
+        while not self._wifi_tracker_stop.is_set() and self.running:
+            if not self.wifi_tracking_enabled or self._wifi_capture.get("active"):
+                self._wifi_tracker_wake.wait(timeout=2.0)
+                self._wifi_tracker_wake.clear()
+                continue
+            t0 = time.time()
+            try:
+                scan = self.wifi_scanner.scan_burst(stop_event=self._wifi_tracker_stop)
+                if not self._wifi_tracker_stop.is_set() and scan.get("vec"):
+                    with self._wifi_lock:
+                        fix = self.wifi_locator.estimate_position(scan, log_raw=True)
+                    self._push_wifi_event_to_ha(fix=fix)
+                    if self.menu_screen_active and self.menu_submenu == "wifi":
+                        self._wake_main_loop(wifi_redraw=True)
+            except Exception as exc:
+                self.logger.debug("Background Wi-Fi tracking scan failed: %s", exc)
+            rem = max(1.0, float(self.wifi_tracking_interval_sec) - (time.time() - t0))
+            self._wifi_tracker_wake.wait(timeout=rem)
+            self._wifi_tracker_wake.clear()
+
+    def _wifi_capture_role_params(self) -> Tuple[bool, str]:
+        role = self._wifi_capture_role
+        if role == "router":
+            return True, "none"
+        if role in ("+x", "-x", "+y", "-y"):
+            return False, role
+        return False, "none"
+
+    def _start_wifi_simple_capture(self) -> None:
+        if self._wifi_capture.get("active"):
+            return
+        self._wifi_capture_stop.clear()
+        is_router, axis_lock = self._wifi_capture_role_params()
+        self._wifi_capture = {
+            "active": True,
+            "kind": "simple",
+            "phase": "scanning",
+            "message": i18n.t(self.ui_lang, "wifi_step_countdown", rem=4),
+        }
+
+        def _worker() -> None:
+            last_phase = ""
+
+            def _prog(phase: str, rem: int, _total: int, done: int) -> None:
+                nonlocal last_phase
+                if phase == "countdown":
+                    msg = i18n.t(self.ui_lang, "wifi_step_countdown", rem=rem)
+                else:
+                    msg = i18n.t(self.ui_lang, "wifi_step_scanning_simple", rem=rem, n=done)
+                self._wifi_capture["message"] = msg
+                # Redraw E-Ink on phase transitions and every ~3 bursts to avoid excessive flashing
+                if phase != last_phase or (phase == "scanning" and done in (0, 3, 6, 9)):
+                    last_phase = phase
+                    self._wake_main_loop(wifi_redraw=True)
+
+            cap = self.wifi_scanner.capture_simple_point(
+                duration_sec=wifi_scanner.DEFAULT_SIMPLE_DURATION_SEC,
+                progress_cb=_prog,
+                stop_event=self._wifi_capture_stop,
+            )
+            if cap.get("cancelled"):
+                self._wifi_capture = {"active": False}
+                self.last_action = i18n.t(self.ui_lang, "wifi_toast_cancelled")
+            else:
+                with self._wifi_lock:
+                    pt = self.wifi_locator.add_point(cap, axis_lock=axis_lock, is_router=is_router)
+                    fix = self.wifi_locator.estimate_position({"vec": cap["vec"], "connected_phys": cap.get("connected_phys"), "connected_rssi": cap.get("connected_rssi")}, log_raw=False)
+                self._push_wifi_event_to_ha(fix=fix, captured_point=pt)
+                self._wifi_capture = {"active": False}
+                self._wifi_capture_role = "none"
+                self.last_action = i18n.t(self.ui_lang, "wifi_toast_saved", name=pt["name"])
+            self._wake_main_loop(wifi_redraw=True)
+
+        threading.Thread(target=_worker, name="wifi-cap-simple", daemon=True).start()
+
+    def _start_wifi_rotation_capture(self) -> None:
+        if self._wifi_capture.get("active"):
+            return
+        self._wifi_capture_stop.clear()
+        is_router, axis_lock = self._wifi_capture_role_params()
+        self._wifi_capture = {
+            "active": True,
+            "kind": "rotation_90",
+            "phase": "waiting_step",
+            "step_idx": 0,
+            "steps": [],
+            "is_router": is_router,
+            "axis_lock": axis_lock,
+            "message": i18n.t(self.ui_lang, "wifi_step_ready_rot", idx=1, lbl=wifi_scanner.ROTATION_STEPS_BASE[0]),
+        }
+
+    def _run_wifi_rotation_step(self, step_label: str, is_upright: bool = False) -> None:
+        if not self._wifi_capture.get("active"):
+            return
+        self._wifi_capture["phase"] = "scanning"
+        self._wifi_capture["message"] = i18n.t(self.ui_lang, "wifi_step_countdown", rem=4)
+
+        def _worker() -> None:
+            last_phase = ""
+
+            def _prog(phase: str, rem: int, total: int, done: int) -> None:
+                nonlocal last_phase
+                if phase == "countdown":
+                    msg = i18n.t(self.ui_lang, "wifi_step_countdown", rem=rem)
+                else:
+                    msg = i18n.t(self.ui_lang, "wifi_step_scanning_rot", lbl=step_label, done=done + 1, total=total)
+                self._wifi_capture["message"] = msg
+                if phase != last_phase:
+                    last_phase = phase
+                    self._wake_main_loop(wifi_redraw=True)
+
+            res = self.wifi_scanner.capture_rotation_step(
+                step_label=step_label,
+                progress_cb=_prog,
+                stop_event=self._wifi_capture_stop,
+            )
+            if res.get("cancelled") or not self._wifi_capture.get("active"):
+                self._wifi_capture = {"active": False}
+                self.last_action = i18n.t(self.ui_lang, "wifi_toast_cancelled")
+                self._wake_main_loop(wifi_redraw=True)
+                return
+
+            self._wifi_capture.setdefault("steps", []).append(res)
+            if is_upright:
+                self._finish_wifi_rotation_capture()
+                return
+
+            next_idx = int(self._wifi_capture.get("step_idx", 0)) + 1
+            self._wifi_capture["step_idx"] = next_idx
+            if next_idx < len(wifi_scanner.ROTATION_STEPS_BASE):
+                lbl = wifi_scanner.ROTATION_STEPS_BASE[next_idx]
+                self._wifi_capture["phase"] = "waiting_step"
+                self._wifi_capture["message"] = i18n.t(self.ui_lang, "wifi_step_ready_rot", idx=next_idx + 1, lbl=lbl)
+            else:
+                self._wifi_capture["phase"] = "waiting_upright"
+                self._wifi_capture["message"] = i18n.t(self.ui_lang, "wifi_step_done_rot")
+            self._wake_main_loop(wifi_redraw=True)
+
+        threading.Thread(target=_worker, name="wifi-cap-rot", daemon=True).start()
+
+    def _finish_wifi_rotation_capture(self) -> None:
+        steps = list(self._wifi_capture.get("steps") or [])
+        is_router = bool(self._wifi_capture.get("is_router", False))
+        axis_lock = str(self._wifi_capture.get("axis_lock") or "none")
+        cap = self.wifi_scanner.finalize_rotation_steps(steps)
+        if cap.get("cancelled"):
+            self._wifi_capture = {"active": False}
+            self.last_action = i18n.t(self.ui_lang, "wifi_toast_cancelled")
+        else:
+            with self._wifi_lock:
+                pt = self.wifi_locator.add_point(cap, axis_lock=axis_lock, is_router=is_router)
+                fix = self.wifi_locator.estimate_position({"vec": cap["vec"], "connected_phys": cap.get("connected_phys"), "connected_rssi": cap.get("connected_rssi")}, log_raw=False)
+            self._push_wifi_event_to_ha(fix=fix, captured_point=pt)
+            self._wifi_capture = {"active": False}
+            self._wifi_capture_role = "none"
+            self.last_action = i18n.t(self.ui_lang, "wifi_toast_saved", name=pt["name"])
+        self._wake_main_loop(wifi_redraw=True)
+
     def _push_telemetry_to_ha(
         self,
         batt_info: Dict[str, Optional[int]],
         fl: int,
         wifi_sig: str,
+        wifi_pos: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Push Kindle battery & connectivity telemetry to HA during brief Sleep wakeups."""
         base_url = str(self.cfg.get("HA_URL") or "").strip()
@@ -698,6 +937,9 @@ class TouchDashboardApp:
             "ha_sync_str": self.ha_sync_str,
             "dashboard_active": False,
         }
+        if wifi_pos is not None:
+            payload["wifi_pos"] = dict(wifi_pos)
+            payload["wifi_points"] = self.wifi_locator.list_points_summary()
         try:
             ha_client.fire_event(base_url, token, TELEMETRY_EVENT, payload, timeout=5.0)
             self.logger.info(
@@ -728,6 +970,15 @@ class TouchDashboardApp:
         if mac:
             self._mac = mac
 
+        sleep_wifi_pos: Optional[Dict[str, Any]] = None
+        if self.wifi_tracking_sleep:
+            try:
+                scan = self.wifi_scanner.scan_burst()
+                if scan.get("vec"):
+                    sleep_wifi_pos = self.wifi_locator.estimate_position(scan, log_raw=True)
+            except Exception as exc:
+                self.logger.warning("Sleep wakeup burst5_tsf scan failed: %s", exc)
+
         states_fetched = False
         telemetry_pushed = False
         for attempt in range(4):
@@ -735,7 +986,7 @@ class TouchDashboardApp:
                 self.states = ha_client.fetch_states(base_url, token)
                 self.ha_sync_str = time.strftime("%H:%M:%S")
                 states_fetched = True
-                telemetry_pushed = self._push_telemetry_to_ha(batt_info, fl, wifi_sig)
+                telemetry_pushed = self._push_telemetry_to_ha(batt_info, fl, wifi_sig, wifi_pos=sleep_wifi_pos)
                 if check_ha_wakeup and self._sync_sleep_settings_from_ha(self.states):
                     return EXIT_SWITCH_TO_INTERACTIVE
                 break
@@ -769,7 +1020,7 @@ class TouchDashboardApp:
             cache_path=SLEEP_LOVELACE_CACHE,
         )
         if not telemetry_pushed and self.states:
-            self._push_telemetry_to_ha(batt_info, fl, wifi_sig)
+            self._push_telemetry_to_ha(batt_info, fl, wifi_sig, wifi_pos=sleep_wifi_pos)
         if check_ha_wakeup and not states_fetched and self.states:
             if self._sync_sleep_settings_from_ha(self.states):
                 return EXIT_SWITCH_TO_INTERACTIVE
@@ -835,6 +1086,24 @@ class TouchDashboardApp:
                 clients=self._build_client_entries(),
                 filter_mode=self.ip_filter_mode,
                 active_ha_url=str(self.cfg.get("HA_URL", "") or ""),
+                telemetry=telemetry,
+                last_action=self.last_action,
+            )
+        elif self.menu_screen_active and self.menu_submenu == "wifi":
+            with self._wifi_lock:
+                wifi_info = {
+                    "enabled": bool(self.wifi_tracking_enabled),
+                    "interval_sec": int(self.wifi_tracking_interval_sec),
+                    "sleep_enabled": bool(self.wifi_tracking_sleep),
+                    "pos": dict(self.wifi_locator.last_fix) if self.wifi_locator.last_fix else {},
+                    "points": self.wifi_locator.list_points_summary(),
+                    "points_page": int(self._wifi_points_page),
+                    "capture_role": self._wifi_capture_role,
+                    "capture": dict(self._wifi_capture),
+                }
+            self.hit_boxes = self.renderer.render_wifi_tracking_screen(
+                out_path=out_path,
+                wifi_info=wifi_info,
                 telemetry=telemetry,
                 last_action=self.last_action,
             )
@@ -960,6 +1229,12 @@ class TouchDashboardApp:
             "ip_filter_mode": self.ip_filter_mode,
             "allowed_ips": list(self.allowed_ips),
             "blocked_ips": list(self.blocked_ips),
+            "wifi_tracking_enabled": bool(self.wifi_tracking_enabled),
+            "wifi_tracking_interval_sec": int(self.wifi_tracking_interval_sec),
+            "wifi_tracking_sleep": bool(self.wifi_tracking_sleep),
+            "wifi_pos": dict(self.wifi_locator.last_fix) if self.wifi_locator.last_fix else None,
+            "wifi_points": self.wifi_locator.list_points_summary(),
+            "wifi_device_char": dict(self.wifi_locator.device_char),
         }
         with self._status_lock:
             self._status_snapshot = snap
@@ -1190,6 +1465,47 @@ class TouchDashboardApp:
                     redraw = False
                     flash = False
                     continue
+                elif action == "set_wifi_tracking":
+                    updates: Dict[str, str] = {}
+                    if "enabled" in cmd and cmd["enabled"] is not None:
+                        self.wifi_tracking_enabled = bool(cmd["enabled"])
+                        updates["WIFI_TRACKING_ENABLED"] = "1" if self.wifi_tracking_enabled else "0"
+                    if "interval_sec" in cmd and cmd["interval_sec"] is not None:
+                        self.wifi_tracking_interval_sec = wifi_locator.validate_tracking_interval(cmd["interval_sec"])
+                        updates["WIFI_TRACKING_INTERVAL_SEC"] = str(self.wifi_tracking_interval_sec)
+                    if "sleep_enabled" in cmd and cmd["sleep_enabled"] is not None:
+                        self.wifi_tracking_sleep = bool(cmd["sleep_enabled"])
+                        updates["WIFI_TRACKING_SLEEP"] = "1" if self.wifi_tracking_sleep else "0"
+                    if updates:
+                        self.cfg.update(updates)
+                        common.update_config_values(updates, self.cfg_path)
+                        self._wifi_tracker_wake.set()
+                    redraw = bool(self.menu_screen_active and self.menu_submenu == "wifi")
+                    flash = False
+                elif action == "wifi_point_update":
+                    with self._wifi_lock:
+                        pt = self.wifi_locator.update_point(
+                            point_id=str(cmd.get("point_id") or ""),
+                            name=cmd.get("name"),
+                            x=cmd.get("x"),
+                            y=cmd.get("y"),
+                            z=cmd.get("z"),
+                            distance_m=cmd.get("distance_m"),
+                            axis_lock=cmd.get("axis_lock"),
+                            is_router=cmd.get("is_router"),
+                        )
+                    self.last_action = f"HA: {pt['name']}"
+                    redraw = bool(self.menu_screen_active and self.menu_submenu == "wifi")
+                    flash = False
+                elif action == "wifi_point_delete":
+                    pid = str(cmd.get("point_id") or "").strip()
+                    with self._wifi_lock:
+                        deleted = self.wifi_locator.delete_point(pid)
+                    if not deleted:
+                        raise ValueError(f"Unknown Wi-Fi point_id: {pid}")
+                    self.last_action = i18n.t(self.ui_lang, "wifi_toast_deleted", name=pid)
+                    redraw = bool(self.menu_screen_active and self.menu_submenu == "wifi")
+                    flash = False
                 else:
                     raise ValueError(f"Unknown action: {action}")
 
@@ -1248,10 +1564,92 @@ class TouchDashboardApp:
                 self.menu_submenu = "options"
                 self.last_action = i18n.t(self.ui_lang, "menu_options_title")
                 return (True, True)
+            if action == "menu_open_wifi":
+                self.menu_submenu = "wifi"
+                self._wifi_points_page = 0
+                self.last_action = i18n.t(self.ui_lang, "menu_wifi_title")
+                return (True, True)
             if action == "menu_back_main":
                 self.menu_submenu = "main"
                 self.last_action = i18n.t(self.ui_lang, "menu_title")
                 return (True, True)
+            if action == "wifi_toggle_enabled":
+                self.wifi_tracking_enabled = not self.wifi_tracking_enabled
+                val = "1" if self.wifi_tracking_enabled else "0"
+                self.cfg["WIFI_TRACKING_ENABLED"] = val
+                try:
+                    common.update_config_values({"WIFI_TRACKING_ENABLED": val}, self.cfg_path)
+                except Exception:
+                    pass
+                self._wifi_tracker_wake.set()
+                st_lbl = i18n.t(self.ui_lang, "badge_on" if self.wifi_tracking_enabled else "badge_off")
+                self.last_action = i18n.t(self.ui_lang, "wifi_toast_track", state=st_lbl)
+                return (True, False)
+            if action == "wifi_cycle_interval":
+                iv_list = wifi_locator.TRACKING_INTERVALS_SEC
+                nxt_i = iv_list[(iv_list.index(self.wifi_tracking_interval_sec) + 1) % len(iv_list)] if self.wifi_tracking_interval_sec in iv_list else 60
+                self.wifi_tracking_interval_sec = nxt_i
+                self.cfg["WIFI_TRACKING_INTERVAL_SEC"] = str(nxt_i)
+                try:
+                    common.update_config_values({"WIFI_TRACKING_INTERVAL_SEC": str(nxt_i)}, self.cfg_path)
+                except Exception:
+                    pass
+                self._wifi_tracker_wake.set()
+                lbl = f"{nxt_i}s" if nxt_i < 60 else f"{nxt_i // 60}m"
+                self.last_action = i18n.t(self.ui_lang, "wifi_toast_interval", lbl=lbl)
+                return (True, False)
+            if action == "wifi_toggle_sleep":
+                self.wifi_tracking_sleep = not self.wifi_tracking_sleep
+                val = "1" if self.wifi_tracking_sleep else "0"
+                self.cfg["WIFI_TRACKING_SLEEP"] = val
+                try:
+                    common.update_config_values({"WIFI_TRACKING_SLEEP": val}, self.cfg_path)
+                except Exception:
+                    pass
+                st_lbl = i18n.t(self.ui_lang, "badge_on" if self.wifi_tracking_sleep else "badge_off")
+                self.last_action = i18n.t(self.ui_lang, "wifi_toast_sleep", state=st_lbl)
+                return (True, False)
+            if action == "wifi_cycle_role":
+                roles = ("none", "router", "+x", "-x", "+y", "-y")
+                self._wifi_capture_role = roles[(roles.index(self._wifi_capture_role) + 1) % len(roles)] if self._wifi_capture_role in roles else "none"
+                return (True, False)
+            if action == "wifi_start_simple":
+                self._start_wifi_simple_capture()
+                return (True, False)
+            if action == "wifi_start_rotation":
+                self._start_wifi_rotation_capture()
+                return (True, False)
+            if action == "wifi_capture_next":
+                idx = int(self._wifi_capture.get("step_idx", 0))
+                if idx < len(wifi_scanner.ROTATION_STEPS_BASE):
+                    self._run_wifi_rotation_step(wifi_scanner.ROTATION_STEPS_BASE[idx], is_upright=False)
+                return (True, False)
+            if action == "wifi_capture_upright":
+                self._run_wifi_rotation_step(wifi_scanner.ROTATION_STEP_UPRIGHT, is_upright=True)
+                return (True, False)
+            if action == "wifi_capture_finish":
+                self._finish_wifi_rotation_capture()
+                return (True, False)
+            if action == "wifi_capture_cancel":
+                self._wifi_capture_stop.set()
+                self._wifi_capture = {"active": False}
+                self.last_action = i18n.t(self.ui_lang, "wifi_toast_cancelled")
+                return (True, False)
+            if action == "wifi_delete_point":
+                pid = str(_payload or "").strip()
+                with self._wifi_lock:
+                    pt_name = self.wifi_locator.points.get(pid, {}).get("name", pid)
+                    deleted = self.wifi_locator.delete_point(pid)
+                if deleted:
+                    self._push_wifi_event_to_ha(fix=self.wifi_locator.last_fix)
+                    self.last_action = i18n.t(self.ui_lang, "wifi_toast_deleted", name=pt_name)
+                return (True, False)
+            if action == "wifi_pts_prev":
+                self._wifi_points_page = max(0, self._wifi_points_page - 1)
+                return (True, False)
+            if action == "wifi_pts_next":
+                self._wifi_points_page += 1
+                return (True, False)
             if action == "menu_refresh":
                 self.history_cache.clear()
                 self.load_data(force_config=True, force_history=True)
@@ -1964,6 +2362,7 @@ class TouchDashboardApp:
             blocked_ips=self.blocked_ips,
         )
         self._api_server.start()
+        self._start_wifi_tracker()
 
         if self.cfg.get("MDNS_ENABLED", "1") == "1" and self._ip:
             try:
@@ -2018,7 +2417,9 @@ class TouchDashboardApp:
                     except BlockingIOError:
                         pass
                     cmd_redraw, cmd_flash, cmd_reset_timer = self._process_pending_commands()
-                    if cmd_redraw and self.running:
+                    wifi_redraw = self._wifi_redraw_pending
+                    self._wifi_redraw_pending = False
+                    if (cmd_redraw or wifi_redraw) and self.running:
                         self.render_current(flash=cmd_flash)
                         if cmd_reset_timer:
                             last_refresh_ts = time.time()
@@ -2127,6 +2528,7 @@ class TouchDashboardApp:
                 except libevdev.EventsDroppedException:
                     self.logger.debug("Input events dropped (EventsDroppedException)")
         finally:
+            self._stop_wifi_tracker()
             if self._mdns is not None:
                 self._mdns.stop()
                 self._mdns = None

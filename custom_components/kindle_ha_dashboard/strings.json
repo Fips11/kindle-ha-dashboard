@@ -90,6 +90,29 @@
           "description": "Switch the Kindle to this Home Assistant instance right after saving the profile."
         }
       }
+    },
+    "update_wifi_point": {
+      "name": "Update Wi-Fi calibration point",
+      "description": "Rename or correct coordinates, distance, or floor-plan axis (x=0/y=0) of a recorded Wi-Fi point on the Kindle.",
+      "fields": {
+        "device_id": { "name": "Kindle device", "description": "Target Kindle device (optional if only one Kindle is configured)." },
+        "point_id": { "name": "Point ID", "description": "Identifier of the recorded point (e.g. pt_001 from Wi-Fi tracking status attributes)." },
+        "name": { "name": "Name", "description": "New display name for the point." },
+        "x": { "name": "X coordinate (m)", "description": "X coordinate in meters relative to router (0,0,0)." },
+        "y": { "name": "Y coordinate (m)", "description": "Y coordinate in meters relative to router (0,0,0)." },
+        "z": { "name": "Z height (m)", "description": "Height in meters relative to router (0,0,0)." },
+        "distance_m": { "name": "Distance from router (m)", "description": "Measured distance in meters from router (auto-sets x or y when axis_lock is set)." },
+        "axis_lock": { "name": "Floor-plan axis", "description": "Bind point to +x/-x (y=0) or +y/-y (x=0) axis for floor-plan alignment." },
+        "is_router": { "name": "Router origin (0,0,0)", "description": "Mark this point as the exact router origin (0,0,0)." }
+      }
+    },
+    "delete_wifi_point": {
+      "name": "Delete Wi-Fi calibration point",
+      "description": "Delete a recorded Wi-Fi calibration point from the Kindle.",
+      "fields": {
+        "device_id": { "name": "Kindle device", "description": "Target Kindle device (optional if only one Kindle is configured)." },
+        "point_id": { "name": "Point ID", "description": "Identifier of the point to delete (e.g. pt_001)." }
+      }
     }
   },
   "entity": {
@@ -101,7 +124,12 @@
       "active_view": { "name": "Active view" },
       "last_sync": { "name": "Last sync" },
       "last_seen": { "name": "Last seen" },
-      "ip_address": { "name": "IP address" }
+      "ip_address": { "name": "IP address" },
+      "position_x": { "name": "Position X" },
+      "position_y": { "name": "Position Y" },
+      "position_z": { "name": "Position Z" },
+      "position_deviation": { "name": "Position deviation" },
+      "wifi_tracking_status": { "name": "Wi-Fi 3D tracking status" }
     },
     "binary_sensor": {
       "charging": { "name": "Charging" },
@@ -129,6 +157,9 @@
           "en": "English",
           "de": "German"
         }
+      },
+      "wifi_tracking_interval": {
+        "name": "Wi-Fi tracking interval"
       }
     },
     "number": {
@@ -139,7 +170,9 @@
     },
     "switch": {
       "sleep_mode": { "name": "Sleep display mode" },
-      "autostart": { "name": "Autostart" }
+      "autostart": { "name": "Autostart" },
+      "wifi_tracking": { "name": "Wi-Fi 3D tracking" },
+      "wifi_tracking_sleep": { "name": "Wi-Fi tracking on sleep wakeup" }
     },
     "button": {
       "refresh": { "name": "Refresh now" },

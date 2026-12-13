@@ -16,6 +16,12 @@ __pycache__/
 config.local.sh
 ha_profiles.json
 
+# Local Wi-Fi 3D survey data (contains local SSIDs/BSSIDs)
+*.jsonl
+learned_spots*.json
+wifi_points.json
+tools/wifi_3d_test/data/
+
 # Test / verification artifacts
 verify/
 .pytest_cache/

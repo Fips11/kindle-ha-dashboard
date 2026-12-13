@@ -17,11 +17,31 @@ MANUAL_DEVICE_KEY = "__manual__"
 EVENT_TELEMETRY = "kindle_ha_dashboard_telemetry"
 
 SERVICE_PUSH_HA_PROFILE = "push_ha_profile"
+SERVICE_UPDATE_WIFI_POINT = "update_wifi_point"
+SERVICE_DELETE_WIFI_POINT = "delete_wifi_point"
 ATTR_DEVICE_ID = "device_id"
 ATTR_HA_URL = "ha_url"
 ATTR_HA_TOKEN = "ha_token"
 ATTR_HA_DASHBOARD_PATH = "ha_dashboard_path"
 ATTR_ACTIVATE = "activate"
+ATTR_POINT_ID = "point_id"
+ATTR_NAME = "name"
+ATTR_X = "x"
+ATTR_Y = "y"
+ATTR_Z = "z"
+ATTR_DISTANCE_M = "distance_m"
+ATTR_AXIS_LOCK = "axis_lock"
+ATTR_IS_ROUTER = "is_router"
+
+WIFI_INTERVAL_MAP: dict[str, int] = {
+    "15s": 15,
+    "30s": 30,
+    "60s": 60,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "60m": 3600,
+}
 
 DASHBOARD_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 

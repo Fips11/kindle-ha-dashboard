@@ -1,7 +1,7 @@
 {
   "version": "1.9.0",
-  "sha256": "76573e33fc9a987c32979e39fcbb45a2d08ea87bf5e80d1b0e1106ee6c0c5221",
-  "size": 60381,
+  "sha256": "9546c387f887867f700e0da57705a2850bd321fc9ba2678f608b453343f82602",
+  "size": 81470,
   "files": [
     "bin/common.py",
     "bin/dashboard.sh",
@@ -12,6 +12,8 @@
     "bin/install_autostart.sh",
     "bin/pattern_lock.py",
     "bin/touch_dashboard.py",
+    "bin/wifi_locator.py",
+    "bin/wifi_scanner.py",
     "config.xml",
     "menu.json"
   ]

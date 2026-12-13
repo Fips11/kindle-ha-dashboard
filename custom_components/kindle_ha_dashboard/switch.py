@@ -26,6 +26,8 @@ async def async_setup_entry(
         [
             KindleSleepModeSwitch(coordinator),
             KindleAutostartSwitch(coordinator),
+            KindleWifiTrackingSwitch(coordinator),
+            KindleWifiTrackingSleepSwitch(coordinator),
         ]
     )
 
@@ -117,3 +119,47 @@ class KindleAutostartSwitch(KindleEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.coordinator.async_send_control({"action": "set_autostart", "enabled": False})
+
+
+class KindleWifiTrackingSwitch(KindleEntity, SwitchEntity):
+    """Toggles periodic on-device 3D Wi-Fi tracking on the Kindle."""
+
+    _attr_translation_key = "wifi_tracking"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:radar"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "wifi_tracking")
+
+    @property
+    def is_on(self) -> bool | None:
+        val = (self.coordinator.data or {}).get("wifi_tracking_enabled")
+        return None if val is None else bool(val)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_send_control({"action": "set_wifi_tracking", "enabled": True})
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_send_control({"action": "set_wifi_tracking", "enabled": False})
+
+
+class KindleWifiTrackingSleepSwitch(KindleEntity, SwitchEntity):
+    """Toggles burst5_tsf Wi-Fi position scan during Sleep Display RTC wakeups."""
+
+    _attr_translation_key = "wifi_tracking_sleep"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:wifi-arrow-up-down"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "wifi_tracking_sleep")
+
+    @property
+    def is_on(self) -> bool | None:
+        val = (self.coordinator.data or {}).get("wifi_tracking_sleep")
+        return None if val is None else bool(val)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_send_control({"action": "set_wifi_tracking", "sleep_enabled": True})
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_send_control({"action": "set_wifi_tracking", "sleep_enabled": False})

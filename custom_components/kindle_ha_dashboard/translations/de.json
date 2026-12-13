@@ -90,6 +90,29 @@
           "description": "Schaltet den Kindle nach dem Speichern sofort auf diese Home-Assistant-Instanz um."
         }
       }
+    },
+    "update_wifi_point": {
+      "name": "WLAN-Messpunkt bearbeiten",
+      "description": "Benennt einen erfassten WLAN-Messpunkt auf dem Kindle um oder korrigiert Koordinaten, Distanz oder Grundriss-Achse (x=0/y=0).",
+      "fields": {
+        "device_id": { "name": "Kindle-Gerät", "description": "Ziel-Kindle (optional, wenn nur ein Kindle eingerichtet ist)." },
+        "point_id": { "name": "Punkt-ID", "description": "ID des Messpunktes (z. B. pt_001 aus den Attributen von WLAN-Ortung Status)." },
+        "name": { "name": "Name", "description": "Neuer Anzeigename für den Punkt." },
+        "x": { "name": "X-Koordinate (m)", "description": "X-Koordinate in Metern relativ zum Router (0,0,0)." },
+        "y": { "name": "Y-Koordinate (m)", "description": "Y-Koordinate in Metern relativ zum Router (0,0,0)." },
+        "z": { "name": "Z-Höhe (m)", "description": "Höhe in Metern relativ zum Router (0,0,0)." },
+        "distance_m": { "name": "Abstand zum Router (m)", "description": "Gemessene Distanz in Metern vom Router (setzt bei gewählter Achse direkt x oder y)." },
+        "axis_lock": { "name": "Grundriss-Achse", "description": "Bindet den Punkt an +x/-x (y=0) oder +y/-y (x=0) zur Grundriss-Ausrichtung." },
+        "is_router": { "name": "Router-Ursprung (0,0,0)", "description": "Markiert diesen Punkt als exakten Router-Ursprung (0,0,0)." }
+      }
+    },
+    "delete_wifi_point": {
+      "name": "WLAN-Messpunkt löschen",
+      "description": "Löscht einen gespeicherten WLAN-Messpunkt auf dem Kindle.",
+      "fields": {
+        "device_id": { "name": "Kindle-Gerät", "description": "Ziel-Kindle (optional, wenn nur ein Kindle eingerichtet ist)." },
+        "point_id": { "name": "Punkt-ID", "description": "ID des zu löschenden Punktes (z. B. pt_001)." }
+      }
     }
   },
   "entity": {
@@ -101,7 +124,12 @@
       "active_view": { "name": "Aktive Ansicht" },
       "last_sync": { "name": "Letzter Sync" },
       "last_seen": { "name": "Letzte Verbindung" },
-      "ip_address": { "name": "IP-Adresse" }
+      "ip_address": { "name": "IP-Adresse" },
+      "position_x": { "name": "Position X" },
+      "position_y": { "name": "Position Y" },
+      "position_z": { "name": "Position Z" },
+      "position_deviation": { "name": "Positions-Abweichung" },
+      "wifi_tracking_status": { "name": "WLAN-3D-Ortung Status" }
     },
     "binary_sensor": {
       "charging": { "name": "Lädt" },
@@ -129,6 +157,9 @@
           "en": "Englisch",
           "de": "Deutsch"
         }
+      },
+      "wifi_tracking_interval": {
+        "name": "WLAN-Messintervall"
       }
     },
     "number": {
@@ -139,7 +170,9 @@
     },
     "switch": {
       "sleep_mode": { "name": "Schlaf-Modus" },
-      "autostart": { "name": "Autostart" }
+      "autostart": { "name": "Autostart" },
+      "wifi_tracking": { "name": "WLAN-3D-Ortung" },
+      "wifi_tracking_sleep": { "name": "WLAN-Ortung bei Sleep-Wakeup" }
     },
     "button": {
       "refresh": { "name": "Jetzt aktualisieren" },

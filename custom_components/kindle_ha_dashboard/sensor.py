@@ -19,6 +19,7 @@ from homeassistant.const import (
     STATE_UNKNOWN,
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
+    UnitOfLength,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -107,6 +108,15 @@ async def async_setup_entry(
         KindleSensor(coordinator, desc) for desc in SENSOR_DESCRIPTIONS
     ]
     entities.append(KindleLastSeenSensor(coordinator))
+    entities.extend(
+        [
+            KindleWifiPosSensor(coordinator, "position_x", "x", "mdi:axis-x-arrow"),
+            KindleWifiPosSensor(coordinator, "position_y", "y", "mdi:axis-y-arrow"),
+            KindleWifiPosSensor(coordinator, "position_z", "z", "mdi:axis-z-arrow"),
+            KindleWifiPosSensor(coordinator, "position_deviation", "deviation_m", "mdi:map-marker-radius"),
+            KindleWifiTrackingStatusSensor(coordinator),
+        ]
+    )
     async_add_entities(entities)
 
 
@@ -187,3 +197,89 @@ class KindleLastSeenSensor(KindleEntity, SensorEntity, RestoreEntity):
     @property
     def native_value(self) -> datetime | None:
         return self.coordinator.last_seen or self._restored_dt
+
+
+class KindleWifiPosSensor(KindleEntity, SensorEntity, RestoreEntity):
+    """On-device 3D Wi-Fi coordinate (x, y, z) or deviation (±m) relative to Router (0,0,0)."""
+
+    _attr_native_unit_of_measurement = UnitOfLength.METERS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: KindleCoordinator, key: str, field: str, icon: str) -> None:
+        super().__init__(coordinator, key)
+        self._attr_translation_key = key
+        self._attr_icon = icon
+        self._field = field
+        self._restored_value: float | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is None or last.state in (STATE_UNKNOWN, STATE_UNAVAILABLE, ""):
+            return
+        try:
+            self._restored_value = round(float(last.state), 2)
+        except (TypeError, ValueError):
+            self._restored_value = None
+
+    @property
+    def available(self) -> bool:
+        if self.native_value is not None:
+            return True
+        return super().available
+
+    @property
+    def native_value(self) -> float | None:
+        pos = (self.coordinator.data or {}).get("wifi_pos")
+        if isinstance(pos, dict) and pos.get(self._field) is not None:
+            try:
+                return round(float(pos[self._field]), 2)
+            except (TypeError, ValueError):
+                return None
+        return self._restored_value
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        pos = (self.coordinator.data or {}).get("wifi_pos")
+        if not isinstance(pos, dict):
+            return {}
+        return {
+            "calibrated": bool(pos.get("calibrated", False)),
+            "calibration_level": pos.get("calibration_level", "uncalibrated"),
+            "router_dist_m": pos.get("router_dist_m"),
+            "motion": pos.get("motion"),
+            "nearest_point": pos.get("nearest_point"),
+        }
+
+
+class KindleWifiTrackingStatusSensor(KindleEntity, SensorEntity):
+    """Exposes 3D Wi-Fi calibration status and full list of recorded points (incl. mode/type)."""
+
+    _attr_translation_key = "wifi_tracking_status"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:wifi-marker"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "wifi_tracking_status")
+
+    @property
+    def native_value(self) -> str:
+        data = self.coordinator.data or {}
+        if not data.get("wifi_tracking_enabled"):
+            return "off"
+        pos = data.get("wifi_pos")
+        if isinstance(pos, dict) and pos.get("calibration_level"):
+            return str(pos["calibration_level"])
+        return "uncalibrated"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        data = self.coordinator.data or {}
+        pts = data.get("wifi_points")
+        pos = data.get("wifi_pos") if isinstance(data.get("wifi_pos"), dict) else {}
+        return {
+            "points_count": len(pts) if isinstance(pts, list) else 0,
+            "calibrated": bool(pos.get("calibrated", False)),
+            "points": pts if isinstance(pts, list) else [],
+            "device_char": data.get("wifi_device_char") or {},
+        }

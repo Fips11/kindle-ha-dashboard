@@ -207,9 +207,24 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 except (TypeError, ValueError):
                     pass
 
-        for bool_key in ("charging", "dashboard_active"):
+        for bool_key in ("charging", "dashboard_active", "wifi_tracking_enabled", "wifi_tracking_sleep"):
             if raw.get(bool_key) is not None:
                 merged[bool_key] = bool(raw[bool_key])
+
+        if raw.get("wifi_tracking_interval_sec") is not None:
+            try:
+                iv = int(raw["wifi_tracking_interval_sec"])
+                if 15 <= iv <= 3600:
+                    merged["wifi_tracking_interval_sec"] = iv
+            except (TypeError, ValueError):
+                pass
+
+        if isinstance(raw.get("wifi_pos"), dict):
+            merged["wifi_pos"] = dict(raw["wifi_pos"])
+        if isinstance(raw.get("wifi_points"), list):
+            merged["wifi_points"] = list(raw["wifi_points"])
+        if isinstance(raw.get("wifi_device_char"), dict):
+            merged["wifi_device_char"] = dict(raw["wifi_device_char"])
 
         for str_key in ("wifi_signal", "ip", "sw_version", "sleep_dashboard_path", "ha_sync_str"):
             if raw.get(str_key) is not None:
@@ -317,6 +332,45 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "activate": bool(activate),
             }
         )
+
+    async def async_update_wifi_point(
+        self,
+        point_id: str,
+        name: str | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        z: float | None = None,
+        distance_m: float | None = None,
+        axis_lock: str | None = None,
+        is_router: bool | None = None,
+    ) -> dict[str, Any]:
+        """Rename or correct coordinates/axis of a Wi-Fi calibration point on the Kindle."""
+        pid = str(point_id or "").strip()
+        if not pid:
+            raise HomeAssistantError("point_id must not be empty")
+        payload: dict[str, Any] = {"action": "wifi_point_update", "point_id": pid}
+        if name is not None:
+            payload["name"] = str(name).strip()
+        if x is not None:
+            payload["x"] = float(x)
+        if y is not None:
+            payload["y"] = float(y)
+        if z is not None:
+            payload["z"] = float(z)
+        if distance_m is not None:
+            payload["distance_m"] = float(distance_m)
+        if axis_lock is not None:
+            payload["axis_lock"] = str(axis_lock).strip().lower()
+        if is_router is not None:
+            payload["is_router"] = bool(is_router)
+        return await self.async_send_control(payload)
+
+    async def async_delete_wifi_point(self, point_id: str) -> dict[str, Any]:
+        """Delete a stored Wi-Fi calibration point on the Kindle."""
+        pid = str(point_id or "").strip()
+        if not pid:
+            raise HomeAssistantError("point_id must not be empty")
+        return await self.async_send_control({"action": "wifi_point_delete", "point_id": pid})
 
     async def async_push_app_update(
         self,
