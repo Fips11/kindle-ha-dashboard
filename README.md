@@ -160,6 +160,14 @@ Once connected, the integration creates one device with 28 entities:
 - Sensors: `Battery` (`%`), `Battery voltage` (`mV`), `Battery current` (`mA`), `Charging`, `Wi-Fi signal`, `Active view`, `Last sync`, `Last seen` (timestamp of last poll or sleep-wakeup telemetry push), `IP address`, `Dashboard active`, and `Pattern lock`.
 - Configuration & Updates: `Refresh interval`, `Sleep display interval`, `Display language` (`en`/`de`), `Lock mode`, `Lock timeout`, `Autostart`, `Full E-Ink refresh`, `Restart` (triggers a clean system reboot on the Kindle), and `Kindle app` (native Home Assistant `Update` entity that pushes the bundled Kindle app update locally over LAN).
 
+#### Hardware Sensors Across Kindle Models
+
+What telemetry a Kindle can expose depends on the hardware generation:
+
+- Available on most Kindles (`gasgauge-info`, `sysfs`, `lipc`): battery percentage, voltage (`mV`), charge/discharge current (`mA`), remaining capacity (`mAh`), battery temperature (`C`, from `gasgauge-info -k` or `power_supply/temp`), SoC thermal zones, Wi-Fi signal strength, free `/mnt/us` storage, RAM usage, uptime, and magnetic cover/Hall sensor state (where present).
+- Model-specific hardware sensors on newer or specialized Kindles: ambient light sensor (Voyage, Oasis, Paperwhite Signature Edition), warm/amber frontlight channel (Oasis 3, Paperwhite 5, Scribe), and accelerometer/orientation (Oasis, Scribe). Non-frontlight models such as the Kindle 4 do not have frontlight hardware.
+- Currently the integration exposes battery `%`/`mV`/`mA`, charging, Wi-Fi signal, frontlight, and `Last seen` directly; remaining capacity, temperatures, Hall cover state, and model-specific sensors are planned with capability-based discovery so Home Assistant only creates entities supported by the connected device.
+
 ## Sleep Display Mode (2nd Dashboard)
 
 Besides the interactive touch dashboard (which stays awake via a 60-second `powerd` keepalive for instant touch and Home Assistant control), you can configure a second dashboard for low-power display-only use with `rtcwake` deep sleep:
