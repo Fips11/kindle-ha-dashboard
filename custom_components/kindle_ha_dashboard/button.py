@@ -58,7 +58,13 @@ async def async_setup_entry(
 ) -> None:
     """Set up Kindle action buttons."""
     coordinator = entry.runtime_data
-    async_add_entities(KindleButton(coordinator, desc) for desc in BUTTON_DESCRIPTIONS)
+    async_add_entities(
+        [
+            *(KindleButton(coordinator, desc) for desc in BUTTON_DESCRIPTIONS),
+            KindleWifiPointSaveButton(coordinator),
+            KindleWifiPointDeleteButton(coordinator),
+        ]
+    )
 
 
 class KindleButton(KindleEntity, ButtonEntity):
@@ -76,3 +82,39 @@ class KindleButton(KindleEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         await self.coordinator.async_send_control({"action": self.entity_description.action})
+
+
+class KindleWifiPointSaveButton(KindleEntity, ButtonEntity):
+    """Saves staged edits for the selected Wi-Fi point to the Kindle."""
+
+    _attr_translation_key = "wifi_point_save"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:content-save-outline"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "wifi_point_save")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.get_selected_wifi_point() is not None
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_save_wifi_point_draft()
+
+
+class KindleWifiPointDeleteButton(KindleEntity, ButtonEntity):
+    """Deletes the selected Wi-Fi point on the Kindle."""
+
+    _attr_translation_key = "wifi_point_delete"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:delete-outline"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "wifi_point_delete")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.get_selected_wifi_point() is not None
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_delete_selected_wifi_point()

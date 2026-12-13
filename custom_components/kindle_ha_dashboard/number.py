@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from homeassistant.components.number import NumberEntity, NumberMode
-from homeassistant.const import EntityCategory, UnitOfTime
+from homeassistant.const import EntityCategory, UnitOfLength, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -25,6 +25,10 @@ async def async_setup_entry(
             KindleRefreshIntervalNumber(coordinator),
             KindleSleepIntervalNumber(coordinator),
             KindleLockTimeoutNumber(coordinator),
+            KindleWifiPointNumber(coordinator, "wifi_point_x", "x", -50.0, 50.0, "mdi:axis-x-arrow"),
+            KindleWifiPointNumber(coordinator, "wifi_point_y", "y", -50.0, 50.0, "mdi:axis-y-arrow"),
+            KindleWifiPointNumber(coordinator, "wifi_point_z", "z", -20.0, 20.0, "mdi:axis-z-arrow"),
+            KindleWifiPointNumber(coordinator, "wifi_point_distance", "distance_m", 0.0, 50.0, "mdi:ruler"),
         ]
     )
 
@@ -163,3 +167,48 @@ class KindleLockTimeoutNumber(KindleEntity, NumberEntity):
         await self.coordinator.async_send_control(
             {"action": "set_config", "lock_timeout_sec": int(value)}
         )
+
+
+class KindleWifiPointNumber(KindleEntity, NumberEntity):
+    """Editable coordinate (x/y/z) or distance (m) for the selected Wi-Fi point."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_step = 0.01
+    _attr_native_unit_of_measurement = UnitOfLength.METERS
+    _attr_mode = NumberMode.BOX
+
+    def __init__(
+        self,
+        coordinator: KindleCoordinator,
+        key: str,
+        field: str,
+        min_v: float,
+        max_v: float,
+        icon: str,
+    ) -> None:
+        super().__init__(coordinator, key)
+        self._attr_translation_key = key
+        self._attr_native_min_value = min_v
+        self._attr_native_max_value = max_v
+        self._attr_icon = icon
+        self._field = field
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.get_selected_wifi_point() is not None
+
+    @property
+    def native_value(self) -> float | None:
+        pt = self.coordinator.get_selected_wifi_point()
+        if pt is None:
+            return None
+        val = self.coordinator.wifi_point_draft.get(self._field, pt.get(self._field))
+        if val is None:
+            return 0.0 if self._field == "distance_m" else None
+        try:
+            return round(float(val), 2)
+        except (TypeError, ValueError):
+            return None
+
+    async def async_set_native_value(self, value: float) -> None:
+        self.coordinator.set_wifi_point_draft(**{self._field: round(float(value), 3)})

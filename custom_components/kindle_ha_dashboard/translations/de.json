@@ -160,13 +160,33 @@
       },
       "wifi_tracking_interval": {
         "name": "WLAN-Messintervall"
+      },
+      "wifi_point_select": {
+        "name": "WLAN-Messpunkt wählen"
+      },
+      "wifi_point_axis": {
+        "name": "WLAN-Messpunkt Achse",
+        "state": {
+          "none": "Frei (keine Achse)",
+          "+x": "+X-Achse (y = 0)",
+          "-x": "-X-Achse (y = 0)",
+          "+y": "+Y-Achse (x = 0)",
+          "-y": "-Y-Achse (x = 0)"
+        }
       }
+    },
+    "text": {
+      "wifi_point_name": { "name": "WLAN-Messpunkt Name" }
     },
     "number": {
       "frontlight_level": { "name": "Frontlight-Helligkeit" },
       "refresh_interval": { "name": "Aktualisierungsintervall" },
       "sleep_interval": { "name": "Schlaf-Intervall" },
-      "lock_timeout": { "name": "Sperr-Timeout" }
+      "lock_timeout": { "name": "Sperr-Timeout" },
+      "wifi_point_x": { "name": "WLAN-Messpunkt X" },
+      "wifi_point_y": { "name": "WLAN-Messpunkt Y" },
+      "wifi_point_z": { "name": "WLAN-Messpunkt Z" },
+      "wifi_point_distance": { "name": "WLAN-Messpunkt Distanz" }
     },
     "switch": {
       "sleep_mode": { "name": "Schlaf-Modus" },
@@ -178,7 +198,9 @@
       "refresh": { "name": "Jetzt aktualisieren" },
       "full_refresh": { "name": "Full E-Ink Refresh" },
       "lock_now": { "name": "Jetzt sperren" },
-      "reboot": { "name": "Neustarten" }
+      "reboot": { "name": "Neustarten" },
+      "wifi_point_save": { "name": "WLAN-Messpunkt speichern" },
+      "wifi_point_delete": { "name": "WLAN-Messpunkt löschen" }
     },
     "update": {
       "app_update": { "name": "Kindle-App" }

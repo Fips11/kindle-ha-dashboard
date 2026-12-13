@@ -150,6 +150,8 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.desired_sleep_interval_sec: int | None = None
         self.desired_sleep_settings_ts: int = 0
         self.last_seen: datetime | None = None
+        self.selected_wifi_point_id: str = ""
+        self.wifi_point_draft: dict[str, Any] = {}
         super().__init__(
             hass,
             _LOGGER,
@@ -370,7 +372,87 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         pid = str(point_id or "").strip()
         if not pid:
             raise HomeAssistantError("point_id must not be empty")
-        return await self.async_send_control({"action": "wifi_point_delete", "point_id": pid})
+        res = await self.async_send_control({"action": "wifi_point_delete", "point_id": pid})
+        if self.selected_wifi_point_id == pid:
+            self.selected_wifi_point_id = ""
+            self.wifi_point_draft = {}
+            self.async_update_listeners()
+        return res
+
+    def get_wifi_points(self) -> list[dict[str, Any]]:
+        """Return list of Wi-Fi calibration points from latest Kindle status."""
+        pts = (self.data or {}).get("wifi_points")
+        return [p for p in pts if isinstance(p, dict) and p.get("id")] if isinstance(pts, list) else []
+
+    def get_selected_wifi_point(self) -> dict[str, Any] | None:
+        """Return currently selected Wi-Fi point (auto-selecting first if needed)."""
+        pts = self.get_wifi_points()
+        if not pts:
+            return None
+        for pt in pts:
+            if pt.get("id") == self.selected_wifi_point_id:
+                return pt
+        first = pts[0]
+        self.selected_wifi_point_id = str(first["id"])
+        self._load_wifi_point_draft(first)
+        return first
+
+    def _load_wifi_point_draft(self, pt: dict[str, Any]) -> None:
+        self.wifi_point_draft = {
+            "name": str(pt.get("name") or pt.get("id") or ""),
+            "x": pt.get("x"),
+            "y": pt.get("y"),
+            "z": pt.get("z"),
+            "distance_m": pt.get("distance_m"),
+            "axis_lock": str(pt.get("axis_lock") or "none"),
+        }
+
+    def select_wifi_point(self, point_id: str) -> None:
+        """Select a Wi-Fi point in the HA device-page editor and load its values."""
+        pts = self.get_wifi_points()
+        for pt in pts:
+            if pt.get("id") == point_id:
+                self.selected_wifi_point_id = point_id
+                self._load_wifi_point_draft(pt)
+                self.async_update_listeners()
+                return
+
+    def set_wifi_point_draft(self, **kwargs: Any) -> None:
+        """Stage edited field values for the selected Wi-Fi point before saving."""
+        self.get_selected_wifi_point()
+        if not self.selected_wifi_point_id:
+            return
+        self.wifi_point_draft.update(kwargs)
+        self.async_update_listeners()
+
+    async def async_save_wifi_point_draft(self) -> dict[str, Any]:
+        """Push staged Wi-Fi point edits to the Kindle and reload the 3D model."""
+        pt = self.get_selected_wifi_point()
+        if pt is None:
+            raise HomeAssistantError("No Wi-Fi calibration point available to save")
+        d = self.wifi_point_draft or {}
+        dist_val = d.get("distance_m")
+        res = await self.async_update_wifi_point(
+            point_id=str(pt["id"]),
+            name=d.get("name"),
+            x=d.get("x"),
+            y=d.get("y"),
+            z=d.get("z"),
+            distance_m=dist_val if (dist_val is not None and float(dist_val) > 0) else None,
+            axis_lock=d.get("axis_lock"),
+        )
+        updated = self.get_selected_wifi_point()
+        if updated is not None:
+            self._load_wifi_point_draft(updated)
+            self.async_update_listeners()
+        return res
+
+    async def async_delete_selected_wifi_point(self) -> dict[str, Any]:
+        """Delete the currently selected Wi-Fi point on the Kindle."""
+        pt = self.get_selected_wifi_point()
+        if pt is None:
+            raise HomeAssistantError("No Wi-Fi calibration point selected")
+        return await self.async_delete_wifi_point(str(pt["id"]))
 
     async def async_push_app_update(
         self,

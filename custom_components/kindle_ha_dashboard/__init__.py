@@ -39,6 +39,7 @@ PLATFORMS: list[Platform] = [
     Platform.LIGHT,
     Platform.SELECT,
     Platform.NUMBER,
+    Platform.TEXT,
     Platform.SWITCH,
     Platform.BUTTON,
     Platform.UPDATE,

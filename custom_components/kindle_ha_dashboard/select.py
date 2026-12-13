@@ -15,6 +15,7 @@ from .entity import KindleEntity
 LOCK_MODE_OPTIONS = ["off", "control", "full"]
 UI_LANG_OPTIONS = ["en", "de"]
 WIFI_INTERVAL_OPTIONS = list(WIFI_INTERVAL_MAP.keys())
+WIFI_AXIS_OPTIONS = ["none", "+x", "-x", "+y", "-y"]
 
 
 async def async_setup_entry(
@@ -32,6 +33,8 @@ async def async_setup_entry(
             KindleLockModeSelect(coordinator),
             KindleLanguageSelect(coordinator),
             KindleWifiIntervalSelect(coordinator),
+            KindleWifiPointSelect(coordinator),
+            KindleWifiPointAxisSelect(coordinator),
         ]
     )
 
@@ -205,3 +208,66 @@ class KindleWifiIntervalSelect(KindleEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         sec = WIFI_INTERVAL_MAP.get(option, 60)
         await self.coordinator.async_send_control({"action": "set_wifi_tracking", "interval_sec": sec})
+
+
+class KindleWifiPointSelect(KindleEntity, SelectEntity):
+    """Select which recorded Wi-Fi point to inspect/edit/delete on the device page."""
+
+    _attr_translation_key = "wifi_point_select"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:map-marker-check-outline"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "wifi_point_select")
+
+    @staticmethod
+    def _format_pt(pt: dict) -> str:
+        pid = str(pt.get("id") or "")
+        name = str(pt.get("name") or pid)
+        mode = str(pt.get("mode") or "simple")
+        m_lbl = "4x90+H" if mode == "rotation_90_upright" else ("4x90" if mode == "rotation_90" else "Einfach")
+        return f"{pid}: {name} [{m_lbl}]"
+
+    @property
+    def options(self) -> list[str]:
+        pts = self.coordinator.get_wifi_points()
+        return [self._format_pt(p) for p in pts] or ["—"]
+
+    @property
+    def current_option(self) -> str | None:
+        pt = self.coordinator.get_selected_wifi_point()
+        if pt is None:
+            return "—"
+        return self._format_pt(pt)
+
+    async def async_select_option(self, option: str) -> None:
+        pid = option.split(":", 1)[0].strip()
+        if pid and pid != "—":
+            self.coordinator.select_wifi_point(pid)
+
+
+class KindleWifiPointAxisSelect(KindleEntity, SelectEntity):
+    """Select floor-plan axis binding (none, +x, -x, +y, -y) for selected Wi-Fi point."""
+
+    _attr_translation_key = "wifi_point_axis"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_options = WIFI_AXIS_OPTIONS
+    _attr_icon = "mdi:axis-arrow"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "wifi_point_axis")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.get_selected_wifi_point() is not None
+
+    @property
+    def current_option(self) -> str | None:
+        pt = self.coordinator.get_selected_wifi_point()
+        if pt is None:
+            return "none"
+        val = str(self.coordinator.wifi_point_draft.get("axis_lock", pt.get("axis_lock", "none")) or "none")
+        return val if val in WIFI_AXIS_OPTIONS else "none"
+
+    async def async_select_option(self, option: str) -> None:
+        self.coordinator.set_wifi_point_draft(axis_lock=option)
