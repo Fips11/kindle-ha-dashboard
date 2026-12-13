@@ -225,6 +225,10 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             merged["wifi_pos"] = dict(raw["wifi_pos"])
         if isinstance(raw.get("wifi_points"), list):
             merged["wifi_points"] = list(raw["wifi_points"])
+        if isinstance(raw.get("wifi_links"), list):
+            merged["wifi_links"] = list(raw["wifi_links"])
+        if isinstance(raw.get("wifi_checklist"), dict):
+            merged["wifi_checklist"] = dict(raw["wifi_checklist"])
         if isinstance(raw.get("wifi_device_char"), dict):
             merged["wifi_device_char"] = dict(raw["wifi_device_char"])
 

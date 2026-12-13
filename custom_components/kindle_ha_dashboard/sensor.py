@@ -283,6 +283,8 @@ class KindleWifiTrackingStatusSensor(KindleEntity, SensorEntity):
             "points_count": len(pts) if isinstance(pts, list) else 0,
             "calibrated": bool(pos.get("calibrated", False)),
             "points": pts if isinstance(pts, list) else [],
+            "links": data.get("wifi_links") if isinstance(data.get("wifi_links"), list) else [],
+            "checklist": data.get("wifi_checklist") or {},
             "device_char": data.get("wifi_device_char") or {},
         }
 

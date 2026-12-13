@@ -1232,9 +1232,30 @@ class EinkDashboardRenderer:
             draw.text((bx0 + (bx1 - bx0 - lw) / 2, sy0 + self._sy(22)), lbl_fit, font=self.f_ctrl, fill=255 if bg == 0 else 0)
             hit_boxes.append((bid, (bx0, sy0, bx1, sy1), None))
 
+        # 3b. Calibration Checklist Strip (minimum requirements; unlimited extra points allowed)
+        chk = wifi_info.get("checklist") or {}
+        cky0, cky1 = self._sy(216), self._sy(252)
+        draw.rectangle([margin_outer, cky0, self.width - margin_outer, cky1], fill=244, outline=120, width=bw1)
+        chk_txt = i18n.t(
+            self.lang,
+            "wifi_chk_line",
+            r="✓" if chk.get("has_router") else "○",
+            a="✓" if chk.get("has_axis") else "○",
+            p="✓" if chk.get("points_ok") else "○",
+            n=int(chk.get("points_count") or len(wifi_info.get("points") or [])),
+            h="✓" if chk.get("heights_ok") else "○",
+            hn=int(chk.get("heights_count") or 0),
+        )
+        draw.text(
+            (margin_outer + self._sx(12), cky0 + self._sy(9)),
+            truncate_px(draw, chk_txt, self.f_small, self.width - 2 * margin_outer - self._sx(24)),
+            font=self.f_small,
+            fill=0,
+        )
+
         # 4. Guided Capture Panel (either Active Capture Step or Idle Launch Controls)
         cap = wifi_info.get("capture") or {}
-        cy0, cy1 = self._sy(224), self._sy(458)
+        cy0, cy1 = self._sy(260), self._sy(462)
         draw.rectangle([margin_outer, cy0, self.width - margin_outer, cy1], fill=250, outline=0, width=bw2)
 
         if cap.get("active"):
@@ -1293,16 +1314,16 @@ class EinkDashboardRenderer:
                 "-y": "wifi_role_ny",
             }
             role_txt = i18n.t(self.lang, "wifi_role_btn", role=i18n.t(self.lang, role_lbl_map.get(role_key, "wifi_role_none")))
-            ry0, ry1 = self._sy(236), self._sy(292)
+            ry0, ry1 = self._sy(268), self._sy(316)
             draw.rectangle([margin_outer + self._sx(12), ry0, self.width - margin_outer - self._sx(12), ry1], fill=255, outline=0, width=bw1)
             r_fit = truncate_px(draw, role_txt, self.f_ctrl, self.width - 2 * margin_outer - self._sx(40))
             rlw = draw.textlength(r_fit, font=self.f_ctrl)
-            draw.text(((self.width - rlw) / 2, ry0 + self._sy(16)), r_fit, font=self.f_ctrl, fill=0)
+            draw.text(((self.width - rlw) / 2, ry0 + self._sy(13)), r_fit, font=self.f_ctrl, fill=0)
             hit_boxes.append(("wifi_cycle_role", (margin_outer + self._sx(12), ry0, self.width - margin_outer - self._sx(12), ry1), None))
 
             hint_txt = i18n.t(self.lang, "wifi_hint_setup")
             draw.text(
-                (margin_outer + self._sx(14), self._sy(302)),
+                (margin_outer + self._sx(14), self._sy(323)),
                 truncate_px(draw, hint_txt, self.f_small, self.width - 2 * margin_outer - self._sx(28)),
                 font=self.f_small,
                 fill=50,
@@ -1312,7 +1333,7 @@ class EinkDashboardRenderer:
             inner_x0 = margin_outer + self._sx(12)
             inner_x1 = self.width - margin_outer - self._sx(12)
             mw = (inner_x1 - inner_x0 - gap_m) // 2
-            my0, my1 = self._sy(334), self._sy(444)
+            my0, my1 = self._sy(350), self._sy(452)
             cap_modes = [
                 ("wifi_start_simple", i18n.t(self.lang, "wifi_btn_simple"), i18n.t(self.lang, "wifi_btn_simple_sub"), 255),
                 ("wifi_start_rotation", i18n.t(self.lang, "wifi_btn_rot"), i18n.t(self.lang, "wifi_btn_rot_sub"), 240),
@@ -1391,6 +1412,8 @@ class EinkDashboardRenderer:
                 dx0 = dx1 - del_w
                 dy0 = ry_p0 + self._sy(14)
                 dy1 = ry_p1 - self._sy(14)
+                # Tap left side of row to open E-Ink distance/height numpad for this point
+                hit_boxes.append(("wifi_edit_point", (margin_outer, ry_p0, dx0 - self._sx(6), ry_p1), str(pt.get("id") or "")))
                 draw.rectangle([dx0, dy0, dx1, dy1], fill=232, outline=0, width=bw1)
                 dlw = draw.textlength(del_lbl, font=self.f_small)
                 draw.text((dx0 + (del_w - dlw) / 2, dy0 + self._sy(16)), del_lbl, font=self.f_small, fill=0)
@@ -1416,6 +1439,132 @@ class EinkDashboardRenderer:
             lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(16))
             lw = draw.textlength(lbl_fit, font=self.f_ctrl)
             draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(30)), lbl_fit, font=self.f_ctrl, fill=0)
+            hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        common.atomic_write_bytes(out_path, buf.getvalue())
+        return hit_boxes
+
+    def render_wifi_numpad_screen(
+        self,
+        out_path: str,
+        pad_info: Dict[str, Any],
+        telemetry: Dict[str, Any],
+        last_action: str = "",
+    ) -> List[HitBox]:
+        """Render finger-friendly E-Ink numpad to enter distance (A<->B) and height Z (m)."""
+        img = Image.new("L", (self.width, self.height), 255)
+        draw = ImageDraw.Draw(img)
+        hit_boxes: List[HitBox] = []
+
+        batt_word = i18n.t(self.lang, "battery_short")
+        fl_max = telemetry.get("fl_max", 24)
+        bw1 = self._s(1)
+        bw2 = self._s(2)
+        margin_outer = self._sx(16)
+        margin_c = self._sx(20)
+
+        # 1. Header
+        hdr_h = self._sy(72)
+        pad_x = self._sx(18)
+        draw.rectangle([0, 0, self.width, hdr_h], fill=0)
+        title_txt = i18n.t(self.lang, "wifi_pad_title", name=pad_info.get("point_name") or "Punkt")
+        draw.text((pad_x, self._sy(12)), truncate_px(draw, title_txt, self.f_h1, self._sx(460)), font=self.f_h1, fill=255)
+        draw.text(
+            (pad_x, self._sy(44)),
+            f"{batt_word} {telemetry.get('batt', '?')} · FL {telemetry.get('fl', '?')}/{fl_max}",
+            font=self.f_meta,
+            fill=215,
+        )
+        now_hm = time.strftime("%H:%M")
+        cw = draw.textlength(now_hm, font=self.f_clock)
+        draw.text((self.width - pad_x - cw, self._sy(16)), now_hm, font=self.f_clock, fill=255)
+
+        # 2. Hint + Reference point switcher (From: Router / Spot X)
+        draw.text(
+            (margin_outer, self._sy(84)),
+            truncate_px(draw, i18n.t(self.lang, "wifi_pad_hint"), self.f_small, self.width - 2 * margin_outer),
+            font=self.f_small,
+            fill=40,
+        )
+        ref_name = str(pad_info.get("ref_name") or "—")
+        ry0, ry1 = self._sy(118), self._sy(180)
+        draw.rectangle([margin_outer, ry0, self.width - margin_outer, ry1], fill=244, outline=0, width=bw2)
+        ref_txt = i18n.t(self.lang, "wifi_pad_ref", ref=ref_name)
+        ref_fit = truncate_px(draw, ref_txt, self.f_ctrl, self.width - 2 * margin_outer - self._sx(24))
+        rlw = draw.textlength(ref_fit, font=self.f_ctrl)
+        draw.text(((self.width - rlw) / 2, ry0 + self._sy(18)), ref_fit, font=self.f_ctrl, fill=0)
+        hit_boxes.append(("wifi_pad_cycle_ref", (margin_outer, ry0, self.width - margin_outer, ry1), None))
+
+        # 3. Two clickable input fields: Distance (m) | Height Z (m)
+        active_field = str(pad_info.get("active_field") or "dist")
+        dist_val = str(pad_info.get("dist_str") or "")
+        z_val = str(pad_info.get("z_str") or "")
+        fy0, fy1 = self._sy(196), self._sy(276)
+        gap_f = self._sx(12)
+        fw = (self.width - 2 * margin_outer - gap_f) // 2
+        fields = [
+            ("wifi_pad_field_dist", i18n.t(self.lang, "wifi_pad_dist", val=dist_val or "—"), active_field == "dist"),
+            ("wifi_pad_field_z", i18n.t(self.lang, "wifi_pad_z", val=z_val or "—"), active_field == "z"),
+        ]
+        for idx_f, (fid, flbl, is_act) in enumerate(fields):
+            fx0 = margin_outer + idx_f * (fw + gap_f)
+            fx1 = self.width - margin_outer if idx_f == 1 else fx0 + fw
+            draw.rectangle([fx0, fy0, fx1, fy1], fill=0 if is_act else 255, outline=0, width=bw2)
+            f_fit = truncate_px(draw, flbl, self.f_ctrl, (fx1 - fx0) - self._sx(14))
+            flw = draw.textlength(f_fit, font=self.f_ctrl)
+            draw.text((fx0 + (fx1 - fx0 - flw) / 2, fy0 + self._sy(28)), f_fit, font=self.f_ctrl, fill=255 if is_act else 0)
+            hit_boxes.append((fid, (fx0, fy0, fx1, fy1), None))
+
+        # 4. 4x3 Numpad Grid + Backspace/Clear
+        keys = [
+            ["7", "8", "9"],
+            ["4", "5", "6"],
+            ["1", "2", "3"],
+            ["-", "0", "."],
+        ]
+        gy0 = self._sy(296)
+        gap_k = self._sx(12)
+        kh = self._sy(110)
+        kw = (self.width - 2 * margin_outer - 2 * gap_k) // 3
+        for r_i, row in enumerate(keys):
+            for c_i, ch in enumerate(row):
+                kx0 = margin_outer + c_i * (kw + gap_k)
+                kx1 = self.width - margin_outer if c_i == 2 else kx0 + kw
+                ky0 = gy0 + r_i * (kh + gap_k)
+                ky1 = ky0 + kh
+                draw.rectangle([kx0, ky0, kx1, ky1], fill=255, outline=0, width=bw2)
+                klw = draw.textlength(ch, font=self.f_h1)
+                draw.text((kx0 + (kx1 - kx0 - klw) / 2, ky0 + self._sy(36)), ch, font=self.f_h1, fill=0)
+                hit_boxes.append(("wifi_pad_key", (kx0, ky0, kx1, ky1), ch))
+
+        # Backspace + Clear row
+        by_bk0, by_bk1 = self._sy(790), self._sy(866)
+        half_w = (self.width - 2 * margin_outer - gap_f) // 2
+        for idx_k, (bid, blbl, bg) in enumerate((("wifi_pad_bksp", "⌫", 244), ("wifi_pad_clear", "C", 244))):
+            kx0 = margin_outer + idx_k * (half_w + gap_f)
+            kx1 = self.width - margin_outer if idx_k == 1 else kx0 + half_w
+            draw.rectangle([kx0, by_bk0, kx1, by_bk1], fill=bg, outline=0, width=bw2)
+            klw = draw.textlength(blbl, font=self.f_ctrl)
+            draw.text((kx0 + (kx1 - kx0 - klw) / 2, by_bk0 + self._sy(24)), blbl, font=self.f_ctrl, fill=0)
+            hit_boxes.append((bid, (kx0, by_bk0, kx1, by_bk1), None))
+
+        # Toast + Bottom Save / Later buttons
+        toast_line_y = self._sy(892)
+        draw.line([(margin_outer, toast_line_y), (self.width - margin_outer, toast_line_y)], fill=130, width=1)
+        draw.text((margin_c, self._sy(897)), truncate_px(draw, last_action, self.f_small, self.width - 2 * margin_c), font=self.f_small, fill=40)
+
+        by0, by1 = self._sy(924), self._sy(1008)
+        for idx_b, (bid, blbl, bg) in enumerate(
+            (("wifi_pad_save", i18n.t(self.lang, "wifi_pad_save"), 0), ("wifi_pad_skip", i18n.t(self.lang, "wifi_pad_skip"), 232))
+        ):
+            bx0 = margin_outer + idx_b * (half_w + gap_f)
+            bx1 = self.width - margin_outer if idx_b == 1 else bx0 + half_w
+            draw.rectangle([bx0, by0, bx1, by1], fill=bg, outline=0, width=bw2)
+            lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(16))
+            lw = draw.textlength(lbl_fit, font=self.f_ctrl)
+            draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(30)), lbl_fit, font=self.f_ctrl, fill=255 if bg == 0 else 0)
             hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
 
         buf = io.BytesIO()

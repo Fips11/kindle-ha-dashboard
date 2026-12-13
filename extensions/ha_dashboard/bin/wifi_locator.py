@@ -173,6 +173,7 @@ class WifiLocator:
         self.points_file = points_file
         self.raw_log_file = raw_log_file
         self.points: Dict[str, Dict[str, Any]] = {}
+        self.links: List[Dict[str, Any]] = []  # [{"a": "pt_001", "b": "pt_002", "meters": 3.3}]
         self.router_phys_key: str = ""
         self.device_char: Dict[str, float] = {
             "typical_swing_db": 10.0,
@@ -197,6 +198,13 @@ class WifiLocator:
                     raw_pts = data.get("points", {})
                     if isinstance(raw_pts, dict):
                         self.points = raw_pts
+                    raw_links = data.get("links", [])
+                    if isinstance(raw_links, list):
+                        self.links = [
+                            {"a": str(l["a"]), "b": str(l["b"]), "meters": round(float(l["meters"]), 3)}
+                            for l in raw_links
+                            if isinstance(l, dict) and l.get("a") and l.get("b") and float(l.get("meters") or 0) > 0
+                        ]
                     self.router_phys_key = str(data.get("router_phys_key") or "")
                     self.revision = int(data.get("revision") or 0)
                     dc = data.get("device_char")
@@ -216,6 +224,7 @@ class WifiLocator:
             "router_phys_key": self.router_phys_key,
             "device_char": self.device_char,
             "points": self.points,
+            "links": self.links,
         }
         try:
             common.atomic_write_text(self.points_file, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
@@ -426,11 +435,72 @@ class WifiLocator:
         if pid not in self.points:
             return False
         del self.points[pid]
+        self.links = [l for l in self.links if l.get("a") != pid and l.get("b") != pid]
         self.revision += 1
         self._recompute_device_char()
         self._rebuild_model()
         self.save()
         return True
+
+    def set_link(self, a_id: str, b_id: str, meters: float) -> Dict[str, Any]:
+        """Add or update a measured pairwise 3D distance (meters) between two points."""
+        a = str(a_id or "").strip()
+        b = str(b_id or "").strip()
+        dm = round(float(meters), 3)
+        if not a or not b or a == b or a not in self.points or b not in self.points:
+            raise ValueError(f"Invalid link endpoints: {a} <-> {b}")
+        if dm <= 0 or dm > 100.0:
+            raise ValueError(f"Invalid link distance: {dm}")
+        self.links = [l for l in self.links if {l["a"], l["b"]} != {a, b}]
+        entry = {"a": a, "b": b, "meters": dm}
+        self.links.append(entry)
+        # If one endpoint is router and the other has an axis_lock, also set exact axis coordinate
+        for r_cand, o_cand in ((a, b), (b, a)):
+            if self.points[r_cand].get("is_router"):
+                other = self.points[o_cand]
+                ax = other.get("axis_lock", "none")
+                other["distance_m"] = dm
+                if ax == "+x":
+                    other["x"], other["y"] = dm, 0.0
+                elif ax == "-x":
+                    other["x"], other["y"] = -dm, 0.0
+                elif ax == "+y":
+                    other["x"], other["y"] = 0.0, dm
+                elif ax == "-y":
+                    other["x"], other["y"] = 0.0, -dm
+        self.revision += 1
+        self._rebuild_model()
+        self.save()
+        return entry
+
+    def delete_link(self, a_id: str, b_id: str) -> bool:
+        a, b = str(a_id or "").strip(), str(b_id or "").strip()
+        before = len(self.links)
+        self.links = [l for l in self.links if {l["a"], l["b"]} != {a, b}]
+        if len(self.links) == before:
+            return False
+        self.revision += 1
+        self._rebuild_model()
+        self.save()
+        return True
+
+    def calibration_checklist(self) -> Dict[str, Any]:
+        """Return clear checklist status showing minimum 3D requirements (unlimited extra points allowed)."""
+        pids = list(self.points.keys())
+        has_router = any(bool(self.points[p].get("is_router")) for p in pids)
+        has_axis = any(str(self.points[p].get("axis_lock") or "none") in ("+x", "-x", "+y", "-y") for p in pids)
+        distinct_z = len({round(float(self.points[p]["z"]), 2) for p in pids if self.points[p].get("z") is not None})
+        n_pts = len(pids)
+        return {
+            "has_router": has_router,
+            "has_axis": has_axis,
+            "points_count": n_pts,
+            "points_ok": n_pts >= 4,
+            "heights_count": distinct_z,
+            "heights_ok": distinct_z >= 2,
+            "links_count": len(self.links),
+            "ready_3d": bool(self._model.get("calibration_level") == "full_3d"),
+        }
 
     def summarize_point(self, pt: Dict[str, Any]) -> Dict[str, Any]:
         """Return compact privacy-safe summary of one point (visible type, coords, axis)."""
@@ -489,7 +559,15 @@ class WifiLocator:
         mds_coords = _mds_3d_from_dist_matrix(D_rf)
         rf_mds = {pids[i]: mds_coords[i] for i in range(m)}
 
-        # Estimate scale s0 from pairs with known meter coordinates or distance_m from router
+        # Collect known pairwise measured links (a <-> b) in meters
+        known_links: Dict[Tuple[str, str], float] = {}
+        for lnk in self.links:
+            la, lb = str(lnk.get("a") or ""), str(lnk.get("b") or "")
+            lm = float(lnk.get("meters") or 0.0)
+            if la in self.points and lb in self.points and la != lb and lm > 0:
+                known_links[(la, lb)] = known_links[(lb, la)] = lm
+
+        # Estimate scale s0 from pairs with known meter links, coords, or distance_m from router
         num_s, den_s = 0.0, 0.0
         router_pid = next((p for p in pids if self.points[p].get("is_router")), None)
         for i in range(m):
@@ -499,8 +577,8 @@ class WifiLocator:
                 d_rf = D_rf[i][j]
                 if d_rf <= 0.1:
                     continue
-                dm: Optional[float] = None
-                if (
+                dm: Optional[float] = known_links.get((pids[i], pids[j]))
+                if dm is None and (
                     pi.get("x") is not None
                     and pi.get("y") is not None
                     and pj.get("x") is not None
@@ -509,7 +587,7 @@ class WifiLocator:
                     zi = float(pi["z"]) if pi.get("z") is not None else 0.0
                     zj = float(pj["z"]) if pj.get("z") is not None else 0.0
                     dm = math.sqrt((pi["x"] - pj["x"]) ** 2 + (pi["y"] - pj["y"]) ** 2 + (zi - zj) ** 2)
-                elif router_pid in (pids[i], pids[j]):
+                elif dm is None and router_pid in (pids[i], pids[j]):
                     other = pj if pids[i] == router_pid else pi
                     if other.get("distance_m"):
                         dm = float(other["distance_m"])
@@ -531,10 +609,10 @@ class WifiLocator:
             pz = float(pt["z"]) if pt.get("z") is not None else (mz - origin_mds[2]) * s0 * 0.4
             pos[pid] = [px, py, pz]
 
-        # Optimize unfixed coordinates against direct full-RF distances & router distances
+        # Optimize unfixed coordinates against exact pairwise links (w=90) + direct full-RF distances
         if m >= 2:
-            lr = 0.0025
-            for _ in range(700):
+            lr = 0.0020
+            for _ in range(900):
                 grads = {p: [0.0, 0.0, 0.0] for p in pids}
                 for i in range(m):
                     for j in range(i + 1, m):
@@ -542,13 +620,12 @@ class WifiLocator:
                         pa, pb = pos[a], pos[b]
                         dx, dy, dz = pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]
                         cur_d = math.sqrt(dx * dx + dy * dy + dz * dz) or 1e-6
-                        tgt = max(0.3, D_rf[i][j] * s0)
-                        w = 1.5
-                        if router_pid in (a, b):
-                            other_p = self.points[b if a == router_pid else a]
-                            if other_p.get("distance_m"):
-                                tgt = float(other_p["distance_m"])
-                                w = 40.0
+                        if (a, b) in known_links:
+                            tgt, w = known_links[(a, b)], 90.0
+                        elif router_pid in (a, b) and self.points[b if a == router_pid else a].get("distance_m"):
+                            tgt, w = float(self.points[b if a == router_pid else a]["distance_m"]), 60.0
+                        else:
+                            tgt, w = max(0.3, D_rf[i][j] * s0), 1.4
                         err = cur_d - tgt
                         g = 2.0 * w * err / cur_d
                         grads[a][0] += g * dx

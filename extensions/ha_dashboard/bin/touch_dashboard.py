@@ -321,6 +321,7 @@ class TouchDashboardApp:
         self._wifi_capture_role = "none"  # none | router | +x | -x | +y | -y
         self._wifi_points_page = 0
         self._wifi_capture: Dict[str, Any] = {"active": False}
+        self._wifi_pad: Dict[str, Any] = {"active": False}
         self._wifi_capture_stop = threading.Event()
         self._wifi_redraw_pending = False
         self._wifi_tracker_stop = threading.Event()
@@ -718,6 +719,8 @@ class TouchDashboardApp:
             "wifi_tracking_interval_sec": int(self.wifi_tracking_interval_sec),
             "wifi_tracking_sleep": bool(self.wifi_tracking_sleep),
             "wifi_points": self.wifi_locator.list_points_summary(),
+            "wifi_links": list(self.wifi_locator.links),
+            "wifi_checklist": self.wifi_locator.calibration_checklist(),
             "wifi_device_char": dict(self.wifi_locator.device_char),
         }
         if fix is not None:
@@ -821,6 +824,8 @@ class TouchDashboardApp:
                 self._wifi_capture = {"active": False}
                 self._wifi_capture_role = "none"
                 self.last_action = i18n.t(self.ui_lang, "wifi_toast_saved", name=pt["name"])
+                if not pt.get("is_router") and len(self.wifi_locator.points) >= 2:
+                    self._open_wifi_numpad(str(pt["id"]))
             self._wake_main_loop(wifi_redraw=True)
 
         threading.Thread(target=_worker, name="wifi-cap-simple", daemon=True).start()
@@ -906,7 +911,36 @@ class TouchDashboardApp:
             self._wifi_capture = {"active": False}
             self._wifi_capture_role = "none"
             self.last_action = i18n.t(self.ui_lang, "wifi_toast_saved", name=pt["name"])
+            if not pt.get("is_router") and len(self.wifi_locator.points) >= 2:
+                self._open_wifi_numpad(str(pt["id"]))
         self._wake_main_loop(wifi_redraw=True)
+
+    def _open_wifi_numpad(self, point_id: str) -> None:
+        """Open E-Ink numpad to enter distance (to previous/router point) and height Z."""
+        with self._wifi_lock:
+            pt = self.wifi_locator.points.get(point_id)
+            if not pt:
+                return
+            others = [p for p in sorted(self.wifi_locator.points.keys()) if p != point_id]
+            # Default reference: immediately preceding point (or router if only 1 other)
+            ref_id = others[-1] if others else ""
+            z_cur = "" if pt.get("z") is None else f"{float(pt['z']):g}"
+            existing_dist = ""
+            if ref_id:
+                for l in self.wifi_locator.links:
+                    if {l["a"], l["b"]} == {point_id, ref_id}:
+                        existing_dist = f"{float(l['meters']):g}"
+                        break
+            self._wifi_pad = {
+                "active": True,
+                "point_id": point_id,
+                "point_name": str(pt.get("name") or point_id),
+                "ref_id": ref_id,
+                "ref_name": str(self.wifi_locator.points.get(ref_id, {}).get("name") or ref_id) if ref_id else "—",
+                "active_field": "dist" if ref_id else "z",
+                "dist_str": existing_dist,
+                "z_str": z_cur,
+            }
 
     def _push_telemetry_to_ha(
         self,
@@ -1089,6 +1123,13 @@ class TouchDashboardApp:
                 telemetry=telemetry,
                 last_action=self.last_action,
             )
+        elif self.menu_screen_active and self.menu_submenu == "wifi" and self._wifi_pad.get("active"):
+            self.hit_boxes = self.renderer.render_wifi_numpad_screen(
+                out_path=out_path,
+                pad_info=dict(self._wifi_pad),
+                telemetry=telemetry,
+                last_action=self.last_action,
+            )
         elif self.menu_screen_active and self.menu_submenu == "wifi":
             with self._wifi_lock:
                 wifi_info = {
@@ -1097,6 +1138,7 @@ class TouchDashboardApp:
                     "sleep_enabled": bool(self.wifi_tracking_sleep),
                     "pos": dict(self.wifi_locator.last_fix) if self.wifi_locator.last_fix else {},
                     "points": self.wifi_locator.list_points_summary(),
+                    "checklist": self.wifi_locator.calibration_checklist(),
                     "points_page": int(self._wifi_points_page),
                     "capture_role": self._wifi_capture_role,
                     "capture": dict(self._wifi_capture),
@@ -1234,6 +1276,8 @@ class TouchDashboardApp:
             "wifi_tracking_sleep": bool(self.wifi_tracking_sleep),
             "wifi_pos": dict(self.wifi_locator.last_fix) if self.wifi_locator.last_fix else None,
             "wifi_points": self.wifi_locator.list_points_summary(),
+            "wifi_links": list(self.wifi_locator.links),
+            "wifi_checklist": self.wifi_locator.calibration_checklist(),
             "wifi_device_char": dict(self.wifi_locator.device_char),
         }
         with self._status_lock:
@@ -1506,6 +1550,20 @@ class TouchDashboardApp:
                     self.last_action = i18n.t(self.ui_lang, "wifi_toast_deleted", name=pid)
                     redraw = bool(self.menu_screen_active and self.menu_submenu == "wifi")
                     flash = False
+                elif action == "wifi_link_set":
+                    with self._wifi_lock:
+                        self.wifi_locator.set_link(
+                            a_id=str(cmd.get("a") or ""),
+                            b_id=str(cmd.get("b") or ""),
+                            meters=float(cmd.get("meters") or 0.0),
+                        )
+                    redraw = bool(self.menu_screen_active and self.menu_submenu == "wifi")
+                    flash = False
+                elif action == "wifi_link_delete":
+                    with self._wifi_lock:
+                        self.wifi_locator.delete_link(str(cmd.get("a") or ""), str(cmd.get("b") or ""))
+                    redraw = bool(self.menu_screen_active and self.menu_submenu == "wifi")
+                    flash = False
                 else:
                     raise ValueError(f"Unknown action: {action}")
 
@@ -1643,6 +1701,81 @@ class TouchDashboardApp:
                 if deleted:
                     self._push_wifi_event_to_ha(fix=self.wifi_locator.last_fix)
                     self.last_action = i18n.t(self.ui_lang, "wifi_toast_deleted", name=pt_name)
+                return (True, False)
+            if action == "wifi_edit_point":
+                pid = str(_payload or "").strip()
+                if pid:
+                    self._open_wifi_numpad(pid)
+                return (True, False)
+            if action == "wifi_pad_cycle_ref":
+                pid = str(self._wifi_pad.get("point_id") or "")
+                with self._wifi_lock:
+                    others = [p for p in sorted(self.wifi_locator.points.keys()) if p != pid]
+                    if others:
+                        cur_ref = str(self._wifi_pad.get("ref_id") or "")
+                        nxt_ref = others[(others.index(cur_ref) + 1) % len(others)] if cur_ref in others else others[0]
+                        self._wifi_pad["ref_id"] = nxt_ref
+                        self._wifi_pad["ref_name"] = str(self.wifi_locator.points[nxt_ref].get("name") or nxt_ref)
+                        ex_d = ""
+                        for l in self.wifi_locator.links:
+                            if {l["a"], l["b"]} == {pid, nxt_ref}:
+                                ex_d = f"{float(l['meters']):g}"
+                                break
+                        self._wifi_pad["dist_str"] = ex_d
+                return (True, False)
+            if action == "wifi_pad_field_dist":
+                self._wifi_pad["active_field"] = "dist"
+                return (True, False)
+            if action == "wifi_pad_field_z":
+                self._wifi_pad["active_field"] = "z"
+                return (True, False)
+            if action == "wifi_pad_key":
+                ch = str(_payload or "")
+                fkey = "dist_str" if self._wifi_pad.get("active_field") == "dist" else "z_str"
+                cur_s = str(self._wifi_pad.get(fkey) or "")
+                if ch == "-":
+                    if fkey == "z_str":
+                        cur_s = cur_s[1:] if cur_s.startswith("-") else ("-" + cur_s)
+                elif ch == ".":
+                    if "." not in cur_s:
+                        cur_s = (cur_s or "0") + "."
+                elif ch.isdigit() and len(cur_s) < 7:
+                    cur_s += ch
+                self._wifi_pad[fkey] = cur_s
+                return (True, False)
+            if action == "wifi_pad_bksp":
+                fkey = "dist_str" if self._wifi_pad.get("active_field") == "dist" else "z_str"
+                self._wifi_pad[fkey] = str(self._wifi_pad.get(fkey) or "")[:-1]
+                return (True, False)
+            if action == "wifi_pad_clear":
+                fkey = "dist_str" if self._wifi_pad.get("active_field") == "dist" else "z_str"
+                self._wifi_pad[fkey] = ""
+                return (True, False)
+            if action == "wifi_pad_save":
+                pid = str(self._wifi_pad.get("point_id") or "")
+                ref_id = str(self._wifi_pad.get("ref_id") or "")
+                dist_s = str(self._wifi_pad.get("dist_str") or "").strip()
+                z_s = str(self._wifi_pad.get("z_str") or "").strip()
+                pname = str(self._wifi_pad.get("point_name") or pid)
+                with self._wifi_lock:
+                    if z_s and z_s not in ("-", ".", "-."):
+                        try:
+                            self.wifi_locator.update_point(pid, z=float(z_s))
+                        except Exception:
+                            pass
+                    if ref_id and dist_s and dist_s not in ("-", ".", "-."):
+                        try:
+                            dv = float(dist_s)
+                            if dv > 0:
+                                self.wifi_locator.set_link(ref_id, pid, dv)
+                        except Exception:
+                            pass
+                self._wifi_pad = {"active": False}
+                self._push_wifi_event_to_ha(fix=self.wifi_locator.last_fix)
+                self.last_action = i18n.t(self.ui_lang, "wifi_pad_saved", name=pname)
+                return (True, False)
+            if action == "wifi_pad_skip":
+                self._wifi_pad = {"active": False}
                 return (True, False)
             if action == "wifi_pts_prev":
                 self._wifi_points_page = max(0, self._wifi_points_page - 1)

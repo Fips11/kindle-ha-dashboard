@@ -157,6 +157,7 @@ class Kindle3DMapCard extends HTMLElement {
 
     const statusAttrs = (ent.status && ent.status.attributes) || {};
     const points = Array.isArray(statusAttrs.points) ? statusAttrs.points : [];
+    const links = Array.isArray(statusAttrs.links) ? statusAttrs.links : [];
     const calState = (ent.status && ent.status.state) || "uncalibrated";
 
     const badge = root.getElementById("calBadge");
@@ -251,6 +252,21 @@ class Kindle3DMapCard extends HTMLElement {
       ctx.fillStyle = "#7dd3fc"; ctx.font = "600 11px monospace";
       ctx.fillText(`${distRouter.toFixed(2)}m`, mx + 4, my - 4);
     }
+
+    // Measured pairwise A <-> B distance links (green)
+    const ptById = {};
+    points.forEach((p) => { if (p.id && p.x != null && p.y != null) ptById[p.id] = p; });
+    links.forEach((lnk) => {
+      const pa = ptById[lnk.a], pb = ptById[lnk.b];
+      if (!pa || !pb) return;
+      const a = proj(Number(pa.x), Number(pa.y), Number(pa.z || 0));
+      const b = proj(Number(pb.x), Number(pb.y), Number(pb.z || 0));
+      ctx.strokeStyle = "rgba(52,211,153,0.75)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      ctx.fillStyle = "#6ee7b7"; ctx.font = "600 10.5px monospace";
+      ctx.fillText(`${Number(lnk.meters).toFixed(2)}m`, (a.x + b.x) / 2 + 3, (a.y + b.y) / 2 - 3);
+    });
 
     // Calibration points
     const PAL = { simple: "#a78bfa", rotation_90: "#34d399", rotation_90_upright: "#2dd4bf" };

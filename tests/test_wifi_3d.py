@@ -335,3 +335,44 @@ def test_ha_3d_map_lovelace_card_present():
     txt = open(card_path, "r", encoding="utf-8").read()
     assert "customElements.define(\"kindle-3d-map-card\"" in txt
     assert "Router (0,0,0)" in txt
+
+
+def test_pw2_pairwise_links_checklist_and_numpad_render(tmp_path):
+    pts_file = str(tmp_path / "wifi_points.json")
+    loc = wifi_locator.WifiLocator(points_file=pts_file, raw_log_file="")
+    p1 = loc.add_point({"mode": "simple", "vec": {"2412:11:00:00:01": -40.0, "2412:22:00:00:02": -80.0}}, is_router=True)
+    p2 = loc.add_point({"mode": "simple", "vec": {"2412:11:00:00:01": -58.0, "2412:22:00:00:02": -62.0}}, axis_lock="+x", z=0.0)
+    p3 = loc.add_point({"mode": "rotation_90", "vec": {"2412:11:00:00:01": -66.0, "2412:22:00:00:02": -50.0}}, z=-0.8)
+    p4 = loc.add_point({"mode": "rotation_90", "vec": {"2412:11:00:00:01": -72.0, "2412:22:00:00:02": -56.0}}, z=-0.8)
+
+    loc.set_link(p1["id"], p2["id"], 3.30)
+    loc.set_link(p2["id"], p3["id"], 3.83)
+    loc.set_link(p3["id"], p4["id"], 2.45)
+
+    chk = loc.calibration_checklist()
+    assert chk["has_router"] is True
+    assert chk["has_axis"] is True
+    assert chk["points_ok"] is True and chk["heights_ok"] is True
+    assert chk["links_count"] == 3
+    assert chk["ready_3d"] is True
+
+    # Verify E-Ink numpad renders cleanly with all key hitboxes
+    renderer = eink_renderer.EinkDashboardRenderer(width=758, height=1024, lang="de")
+    out_pad = str(tmp_path / "numpad.png")
+    hits = renderer.render_wifi_numpad_screen(
+        out_path=out_pad,
+        pad_info={
+            "point_id": p3["id"],
+            "point_name": "Punkt 3",
+            "ref_id": p2["id"],
+            "ref_name": "Punkt 2",
+            "active_field": "dist",
+            "dist_str": "3.83",
+            "z_str": "-0.8",
+        },
+        telemetry={"batt": "82%", "fl": 4, "fl_max": 24},
+        last_action="Bereit",
+    )
+    assert os.path.exists(out_pad)
+    acts = {h[0] for h in hits}
+    assert {"wifi_pad_cycle_ref", "wifi_pad_field_dist", "wifi_pad_field_z", "wifi_pad_key", "wifi_pad_bksp", "wifi_pad_save", "wifi_pad_skip"}.issubset(acts)
