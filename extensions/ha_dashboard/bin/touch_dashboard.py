@@ -51,7 +51,7 @@ SLEEP_LOVELACE_CACHE = "/tmp/ha_dashboard_sleep_lovelace.json"
 SLEEP_STARTED_FILE = "/tmp/ha_dashboard_sleep_started.ts"
 EXIT_SWITCH_TO_INTERACTIVE = 10
 TELEMETRY_EVENT = "kindle_ha_dashboard_telemetry"
-SW_VERSION = "1.9.0"
+SW_VERSION = "1.10.0"
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
