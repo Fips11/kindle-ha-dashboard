@@ -31,7 +31,8 @@ LOCK_HASH_RE = re.compile(r"^(|sha256\$[0-9a-f]{16}\$[0-9a-f]{64})$")
 SUPPORTED_LANGS = ("en", "de")
 IP_FILTER_MODES = ("blacklist", "allowlist")
 AUTOSTART_MODES = ("interactive", "sleep")
-ON_CHARGE_MODES = ("wake_interactive", "sync_only", "follow_power")
+ON_CHARGE_START_MODES = ("wake_interactive", "sync_only", "ignore")
+ON_CHARGE_END_MODES = ("wake_interactive", "sync_only", "sleep", "ignore")
 
 DEFAULT_CONFIG: Dict[str, str] = {
     "UI_LANG": "en",
@@ -48,7 +49,8 @@ DEFAULT_CONFIG: Dict[str, str] = {
     "SLEEP_GRACE_SEC": "20",
     "SLEEP_FRONTLIGHT_LEVEL": "0",
     "SLEEP_RTC_DEVICE": "/dev/rtc1",
-    "ON_CHARGE_BEHAVIOR": "wake_interactive",
+    "ON_CHARGE_START": "wake_interactive",
+    "ON_CHARGE_END": "wake_interactive",
     "AUTOSTART_MODE": "interactive",
     "API_PORT": "8099",
     "API_TOKEN": "",
@@ -212,12 +214,22 @@ def validate_ip_filter_mode(mode: str) -> str:
     return clean
 
 
-def validate_on_charge_behavior(mode: str) -> str:
-    """Validate charger wakeup behavior (wake_interactive | sync_only | follow_power)."""
+def validate_on_charge_start(mode: str) -> str:
+    """Validate behavior when charger is plugged in (wake_interactive | sync_only | ignore)."""
     clean = str(mode or "").strip().lower()
-    if clean not in ON_CHARGE_MODES:
+    if clean not in ON_CHARGE_START_MODES:
         raise ValueError(
-            f"Invalid on_charge_behavior '{mode}' (allowed: wake_interactive, sync_only, follow_power)"
+            f"Invalid on_charge_start '{mode}' (allowed: wake_interactive, sync_only, ignore)"
+        )
+    return clean
+
+
+def validate_on_charge_end(mode: str) -> str:
+    """Validate behavior when charger is unplugged (wake_interactive | sync_only | sleep | ignore)."""
+    clean = str(mode or "").strip().lower()
+    if clean not in ON_CHARGE_END_MODES:
+        raise ValueError(
+            f"Invalid on_charge_end '{mode}' (allowed: wake_interactive, sync_only, sleep, ignore)"
         )
     return clean
 

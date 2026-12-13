@@ -23,7 +23,8 @@ SLEEP_INTERVAL_SEC=300
 SLEEP_GRACE_SEC=20
 SLEEP_FRONTLIGHT_LEVEL="0"
 SLEEP_RTC_DEVICE="/dev/rtc1"
-ON_CHARGE_BEHAVIOR="wake_interactive"
+ON_CHARGE_START="wake_interactive"
+ON_CHARGE_END="wake_interactive"
 AUTOSTART_MODE="interactive"
 FRONTLIGHT_LEVEL=""
 FRONTLIGHT_MAX=24
@@ -390,13 +391,22 @@ do_sleep_loop() {
                 if [ -n "$_chg_before" ] && [ -n "$_chg_after" ] && [ "$_chg_before" != "$_chg_after" ]; then
                     _chg_changed=1
                 fi
-                _ob="${ON_CHARGE_BEHAVIOR:-wake_interactive}"
-                if [ "$_chg_changed" -eq 1 ] && [ "$_ob" = "sync_only" ]; then
-                    log_msg "INFO" "Charger change (${_chg_before}->${_chg_after}) with ON_CHARGE_BEHAVIOR=sync_only -> re-syncing and sleeping"
-                elif [ "$_chg_changed" -eq 1 ] && [ "$_ob" = "follow_power" ] && [ "$_chg_after" = "0" ]; then
-                    log_msg "INFO" "Charger unplugged (${_chg_before}->${_chg_after}) with ON_CHARGE_BEHAVIOR=follow_power -> staying in Sleep Display"
+                _action="wake_interactive"
+                if [ "$_chg_changed" -eq 1 ]; then
+                    if [ "$_chg_after" = "1" ]; then
+                        _action="${ON_CHARGE_START:-wake_interactive}"
+                    else
+                        _action="${ON_CHARGE_END:-wake_interactive}"
+                    fi
+                fi
+                if [ "$_chg_changed" -eq 1 ] && [ "$_action" = "sync_only" ]; then
+                    log_msg "INFO" "Charger change (${_chg_before}->${_chg_after}) action=sync_only -> re-syncing and sleeping"
+                elif [ "$_chg_changed" -eq 1 ] && { [ "$_action" = "ignore" ] || [ "$_action" = "sleep" ]; }; then
+                    log_msg "INFO" "Charger change (${_chg_before}->${_chg_after}) action=${_action} -> staying in Sleep Display (no sync)"
+                    _first_cycle=0
+                    continue
                 else
-                    log_msg "INFO" "Early wakeup detected (slept ${_slept}s < ${_interval}s, chg=${_chg_before}->${_chg_after}, mode=${_ob}) - switching to Interactive Dashboard"
+                    log_msg "INFO" "Early wakeup detected (slept ${_slept}s < ${_interval}s, chg=${_chg_before}->${_chg_after}, action=${_action}) - switching to Interactive Dashboard"
                     trap - TERM INT EXIT
                     rm -f "$SLEEP_PID_FILE" "$SLEEP_STARTED_FILE"
                     lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true

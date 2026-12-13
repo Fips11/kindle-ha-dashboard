@@ -1080,15 +1080,22 @@ class EinkDashboardRenderer:
                 draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0_o + self._sy(28)), lbl_fit, font=self.f_ctrl, fill=0)
                 hit_boxes.append((bid, (bx0, by0_o, bx1, by1_o), None))
 
-            # Full-width On-Charge Behavior button
-            cb_mode = str(info.get("on_charge_behavior") or "wake_interactive")
-            cb_lbl = i18n.t(self.lang, "menu_charge_behavior", mode=i18n.t(self.lang, f"charge_mode_{cb_mode}"))
+            # Side-by-side On-Charge Start & End buttons
+            cs_mode = str(info.get("on_charge_start") or "wake_interactive")
+            ce_mode = str(info.get("on_charge_end") or "wake_interactive")
+            charge_items = [
+                ("menu_cycle_charge_start", i18n.t(self.lang, "menu_charge_start", mode=i18n.t(self.lang, f"charge_mode_{cs_mode}")), 255),
+                ("menu_cycle_charge_end", i18n.t(self.lang, "menu_charge_end", mode=i18n.t(self.lang, f"charge_mode_{ce_mode}")), 255),
+            ]
             cy0, cy1 = self._sy(508), self._sy(582)
-            draw.rectangle([margin_outer, cy0, self.width - margin_outer, cy1], fill=255, outline=0, width=bw2)
-            cb_fit = truncate_px(draw, cb_lbl, self.f_ctrl, self.width - 2 * margin_outer - self._sx(24))
-            clw = draw.textlength(cb_fit, font=self.f_ctrl)
-            draw.text(((self.width - clw) / 2, cy0 + self._sy(26)), cb_fit, font=self.f_ctrl, fill=0)
-            hit_boxes.append(("menu_cycle_charge", (margin_outer, cy0, self.width - margin_outer, cy1), None))
+            for idx_c, (cid, clbl, cbg) in enumerate(charge_items):
+                cx0 = margin_outer + idx_c * (col_w + gap_x)
+                cx1 = self.width - margin_outer if idx_c == 1 else cx0 + col_w
+                draw.rectangle([cx0, cy0, cx1, cy1], fill=cbg, outline=0, width=bw2)
+                c_fit = truncate_px(draw, clbl, self.f_ctrl, (cx1 - cx0) - self._sx(16))
+                clw = draw.textlength(c_fit, font=self.f_ctrl)
+                draw.text((cx0 + (cx1 - cx0 - clw) / 2, cy0 + self._sy(26)), c_fit, font=self.f_ctrl, fill=0)
+                hit_boxes.append((cid, (cx0, cy0, cx1, cy1), None))
 
             # Full-width Restart Kindle button
             ry0, ry1 = self._sy(594), self._sy(668)

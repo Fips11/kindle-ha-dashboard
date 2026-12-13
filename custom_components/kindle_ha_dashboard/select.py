@@ -13,7 +13,8 @@ from .entity import KindleEntity
 
 LOCK_MODE_OPTIONS = ["off", "control", "full"]
 UI_LANG_OPTIONS = ["en", "de"]
-ON_CHARGE_OPTIONS = ["wake_interactive", "sync_only", "follow_power"]
+ON_CHARGE_START_OPTIONS = ["wake_interactive", "sync_only", "ignore"]
+ON_CHARGE_END_OPTIONS = ["wake_interactive", "sync_only", "sleep", "ignore"]
 
 
 async def async_setup_entry(
@@ -30,7 +31,8 @@ async def async_setup_entry(
             KindleSleepDashboardSelect(coordinator),
             KindleLockModeSelect(coordinator),
             KindleLanguageSelect(coordinator),
-            KindleOnChargeBehaviorSelect(coordinator),
+            KindleOnChargeStartSelect(coordinator),
+            KindleOnChargeEndSelect(coordinator),
         ]
     )
 
@@ -176,23 +178,45 @@ class KindleLanguageSelect(KindleEntity, SelectEntity):
         await self.coordinator.async_send_control({"action": "set_config", "ui_lang": option})
 
 
-class KindleOnChargeBehaviorSelect(KindleEntity, SelectEntity):
-    """Select how Sleep Display responds to charger plug/unplug events."""
+class KindleOnChargeStartSelect(KindleEntity, SelectEntity):
+    """Select how Sleep Display responds when charging starts."""
 
-    _attr_translation_key = "on_charge_behavior"
+    _attr_translation_key = "on_charge_start"
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_options = ON_CHARGE_OPTIONS
-    _attr_icon = "mdi:battery-charging-wireless-outline"
+    _attr_options = ON_CHARGE_START_OPTIONS
+    _attr_icon = "mdi:battery-plus-outline"
 
     def __init__(self, coordinator: KindleCoordinator) -> None:
-        super().__init__(coordinator, "on_charge_behavior")
+        super().__init__(coordinator, "on_charge_start")
 
     @property
     def current_option(self) -> str | None:
-        val = str((self.coordinator.data or {}).get("on_charge_behavior") or "wake_interactive")
-        return val if val in ON_CHARGE_OPTIONS else "wake_interactive"
+        val = str((self.coordinator.data or {}).get("on_charge_start") or "wake_interactive")
+        return val if val in ON_CHARGE_START_OPTIONS else "wake_interactive"
 
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.async_send_control(
-            {"action": "set_config", "on_charge_behavior": option}
+            {"action": "set_config", "on_charge_start": option}
+        )
+
+
+class KindleOnChargeEndSelect(KindleEntity, SelectEntity):
+    """Select how the Kindle responds when charging ends / is unplugged."""
+
+    _attr_translation_key = "on_charge_end"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_options = ON_CHARGE_END_OPTIONS
+    _attr_icon = "mdi:battery-minus-outline"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "on_charge_end")
+
+    @property
+    def current_option(self) -> str | None:
+        val = str((self.coordinator.data or {}).get("on_charge_end") or "wake_interactive")
+        return val if val in ON_CHARGE_END_OPTIONS else "wake_interactive"
+
+    async def async_select_option(self, option: str) -> None:
+        await self.coordinator.async_send_control(
+            {"action": "set_config", "on_charge_end": option}
         )

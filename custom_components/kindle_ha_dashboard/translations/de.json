@@ -138,12 +138,21 @@
           "de": "Deutsch"
         }
       },
-      "on_charge_behavior": {
-        "name": "Verhalten bei Laden/Entladen",
+      "on_charge_start": {
+        "name": "Wenn Laden startet",
         "state": {
           "wake_interactive": "Interaktiv aufwecken",
           "sync_only": "Nur Sync & weiterschlafen",
-          "follow_power": "Strom folgen (wach bei Laden)"
+          "ignore": "Ignorieren (Modus behalten)"
+        }
+      },
+      "on_charge_end": {
+        "name": "Wenn Laden endet",
+        "state": {
+          "wake_interactive": "Interaktiv aufwecken",
+          "sync_only": "Nur Sync & weiterschlafen",
+          "sleep": "In Schlafmodus wechseln",
+          "ignore": "Ignorieren (Modus behalten)"
         }
       }
     },

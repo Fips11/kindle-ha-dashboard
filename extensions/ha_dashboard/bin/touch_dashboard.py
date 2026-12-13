@@ -266,11 +266,17 @@ class TouchDashboardApp:
         self.show_controls = str(self.cfg.get("SHOW_CONTROLS", "1")).strip() != "0"
         self.sleep_dashboard_path = str(self.cfg.get("SLEEP_DASHBOARD_PATH", "") or "").strip()
         try:
-            self.on_charge_behavior = common.validate_on_charge_behavior(
-                self.cfg.get("ON_CHARGE_BEHAVIOR", "wake_interactive")
+            self.on_charge_start = common.validate_on_charge_start(
+                self.cfg.get("ON_CHARGE_START", "wake_interactive")
             )
         except ValueError:
-            self.on_charge_behavior = "wake_interactive"
+            self.on_charge_start = "wake_interactive"
+        try:
+            self.on_charge_end = common.validate_on_charge_end(
+                self.cfg.get("ON_CHARGE_END", "wake_interactive")
+            )
+        except ValueError:
+            self.on_charge_end = "wake_interactive"
         self._last_charger_present: Optional[bool] = common.read_charger_present()
         self.allow_remote_update = str(self.cfg.get("ALLOW_REMOTE_UPDATE", "0")).strip() == "1"
         self._pending_sleep_handoff = False
@@ -858,7 +864,8 @@ class TouchDashboardApp:
                     "show_controls": bool(self.show_controls),
                     "lock_mode": self.lock_mode,
                     "remote_update_enabled": bool(self.allow_remote_update),
-                    "on_charge_behavior": self.on_charge_behavior,
+                    "on_charge_start": self.on_charge_start,
+                    "on_charge_end": self.on_charge_end,
                 },
                 telemetry=telemetry,
                 last_action=self.last_action,
@@ -965,7 +972,8 @@ class TouchDashboardApp:
             "ui_lang": self.ui_lang,
             "show_controls": bool(self.show_controls),
             "remote_update_enabled": bool(self.allow_remote_update),
-            "on_charge_behavior": self.on_charge_behavior,
+            "on_charge_start": self.on_charge_start,
+            "on_charge_end": self.on_charge_end,
             "ip_filter_mode": self.ip_filter_mode,
             "allowed_ips": list(self.allowed_ips),
             "blocked_ips": list(self.blocked_ips),
@@ -1102,11 +1110,17 @@ class TouchDashboardApp:
                         self.cfg["UI_LANG"] = lang
                         updates["UI_LANG"] = lang
                         self.renderer.set_language(lang)
-                    if "on_charge_behavior" in cmd and cmd["on_charge_behavior"] is not None:
-                        ocb = common.validate_on_charge_behavior(str(cmd["on_charge_behavior"]))
-                        self.on_charge_behavior = ocb
-                        self.cfg["ON_CHARGE_BEHAVIOR"] = ocb
-                        updates["ON_CHARGE_BEHAVIOR"] = ocb
+                    if "on_charge_start" in cmd and cmd["on_charge_start"] is not None:
+                        ocs = common.validate_on_charge_start(str(cmd["on_charge_start"]))
+                        self.on_charge_start = ocs
+                        self.cfg["ON_CHARGE_START"] = ocs
+                        updates["ON_CHARGE_START"] = ocs
+                        self._last_charger_present = common.read_charger_present()
+                    if "on_charge_end" in cmd and cmd["on_charge_end"] is not None:
+                        oce = common.validate_on_charge_end(str(cmd["on_charge_end"]))
+                        self.on_charge_end = oce
+                        self.cfg["ON_CHARGE_END"] = oce
+                        updates["ON_CHARGE_END"] = oce
                         self._last_charger_present = common.read_charger_present()
                     if updates:
                         common.update_config_values(updates, self.cfg_path)
@@ -1391,18 +1405,32 @@ class TouchDashboardApp:
                     self.logger.warning("Failed to save LOCK_MODE: %s", exc)
                 self.last_action = i18n.t(self.ui_lang, "menu_lock", mode=nxt)
                 return (True, False)
-            if action == "menu_cycle_charge":
-                order = common.ON_CHARGE_MODES
-                nxt = order[(order.index(self.on_charge_behavior) + 1) % len(order)] if self.on_charge_behavior in order else "wake_interactive"
-                self.on_charge_behavior = nxt
-                self.cfg["ON_CHARGE_BEHAVIOR"] = nxt
+            if action == "menu_cycle_charge_start":
+                order = common.ON_CHARGE_START_MODES
+                nxt = order[(order.index(self.on_charge_start) + 1) % len(order)] if self.on_charge_start in order else "wake_interactive"
+                self.on_charge_start = nxt
+                self.cfg["ON_CHARGE_START"] = nxt
                 try:
-                    common.update_config_values({"ON_CHARGE_BEHAVIOR": nxt}, self.cfg_path)
+                    common.update_config_values({"ON_CHARGE_START": nxt}, self.cfg_path)
                 except Exception as exc:
-                    self.logger.warning("Failed to save ON_CHARGE_BEHAVIOR: %s", exc)
+                    self.logger.warning("Failed to save ON_CHARGE_START: %s", exc)
                 self._last_charger_present = common.read_charger_present()
                 self.last_action = i18n.t(
-                    self.ui_lang, "menu_charge_toast", mode=i18n.t(self.ui_lang, f"charge_mode_{nxt}")
+                    self.ui_lang, "menu_charge_start_toast", mode=i18n.t(self.ui_lang, f"charge_mode_{nxt}")
+                )
+                return (True, False)
+            if action == "menu_cycle_charge_end":
+                order = common.ON_CHARGE_END_MODES
+                nxt = order[(order.index(self.on_charge_end) + 1) % len(order)] if self.on_charge_end in order else "wake_interactive"
+                self.on_charge_end = nxt
+                self.cfg["ON_CHARGE_END"] = nxt
+                try:
+                    common.update_config_values({"ON_CHARGE_END": nxt}, self.cfg_path)
+                except Exception as exc:
+                    self.logger.warning("Failed to save ON_CHARGE_END: %s", exc)
+                self._last_charger_present = common.read_charger_present()
+                self.last_action = i18n.t(
+                    self.ui_lang, "menu_charge_end_toast", mode=i18n.t(self.ui_lang, f"charge_mode_{nxt}")
                 )
                 return (True, False)
             if action == "menu_reboot":
@@ -2033,11 +2061,11 @@ class TouchDashboardApp:
 
                 cur_chg = common.read_charger_present()
                 if (
-                    self.on_charge_behavior == "follow_power"
+                    self.on_charge_end == "sleep"
                     and self._last_charger_present is True
                     and cur_chg is False
                 ):
-                    self.logger.info("Charger unplugged under ON_CHARGE_BEHAVIOR=follow_power -> handing off to Sleep Display")
+                    self.logger.info("Charger unplugged under ON_CHARGE_END=sleep -> handing off to Sleep Display")
                     self._last_charger_present = cur_chg
                     self._pending_sleep_handoff = True
                     self.running = False
@@ -2047,7 +2075,7 @@ class TouchDashboardApp:
 
                 timeout = max(1.0, current_refresh_sec() - (now_loop - last_refresh_ts))
                 timeout = min(timeout, max(1.0, 60.0 - (now_loop - last_keepalive_ts)))
-                if self.on_charge_behavior == "follow_power":
+                if self.on_charge_end == "sleep":
                     timeout = min(timeout, 10.0)
                 if self.lock_mode == "full" and self.is_lock_enabled() and self.is_unlocked() and not self.lock_screen_active:
                     timeout = min(timeout, max(1.0, self.unlocked_until - now_loop))
