@@ -44,6 +44,13 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[KindleBinarySensorDescription, ...] = (
         json_key="unlocked",
         device_class=BinarySensorDeviceClass.LOCK,
     ),
+    KindleBinarySensorDescription(
+        key="cover_open",
+        translation_key="cover_open",
+        json_key="cover_open",
+        device_class=BinarySensorDeviceClass.OPENING,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
 )
 
 

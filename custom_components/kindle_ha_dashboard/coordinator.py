@@ -198,6 +198,10 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ("battery_pct", 0, 100),
             ("battery_mv", 0, 10000),
             ("battery_ma", -10000, 10000),
+            ("battery_mah", 0, 10000),
+            ("battery_cycles", 0, 100000),
+            ("storage_free_mb", 0, 1000000),
+            ("uptime_sec", 0, 100000000),
             ("frontlight", 0, 255),
             ("frontlight_max", 1, 255),
         ):
@@ -209,7 +213,19 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 except (TypeError, ValueError):
                     pass
 
-        for bool_key in ("charging", "dashboard_active"):
+        for float_key, lo_f, hi_f in (
+            ("battery_temp_c", -30.0, 100.0),
+            ("memory_used_pct", 0.0, 100.0),
+        ):
+            if raw.get(float_key) is not None:
+                try:
+                    fval = round(float(raw[float_key]), 1)
+                    if lo_f <= fval <= hi_f:
+                        merged[float_key] = fval
+                except (TypeError, ValueError):
+                    pass
+
+        for bool_key in ("charging", "dashboard_active", "cover_open"):
             if raw.get(bool_key) is not None:
                 merged[bool_key] = bool(raw[bool_key])
 

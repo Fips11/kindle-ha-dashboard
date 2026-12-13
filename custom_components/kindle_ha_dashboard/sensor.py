@@ -19,6 +19,9 @@ from homeassistant.const import (
     STATE_UNKNOWN,
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
+    UnitOfInformation,
+    UnitOfTemperature,
+    UnitOfTime,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -64,6 +67,61 @@ SENSOR_DESCRIPTIONS: tuple[KindleSensorDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
     KindleSensorDescription(
+        key="battery_mah",
+        translation_key="battery_mah",
+        json_key="battery_mah",
+        native_unit_of_measurement="mAh",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:battery-heart-variant",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    KindleSensorDescription(
+        key="battery_temp_c",
+        translation_key="battery_temp",
+        json_key="battery_temp_c",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    KindleSensorDescription(
+        key="battery_cycles",
+        translation_key="battery_cycles",
+        json_key="battery_cycles",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        icon="mdi:battery-sync-outline",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    KindleSensorDescription(
+        key="storage_free_mb",
+        translation_key="storage_free",
+        json_key="storage_free_mb",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.MEGABYTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:harddisk",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    KindleSensorDescription(
+        key="memory_used_pct",
+        translation_key="memory_used",
+        json_key="memory_used_pct",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:memory",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    KindleSensorDescription(
+        key="uptime_sec",
+        translation_key="uptime",
+        json_key="uptime_sec",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:timer-outline",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    KindleSensorDescription(
         key="wifi_signal",
         translation_key="wifi_signal",
         json_key="wifi_signal",
@@ -93,7 +151,7 @@ SENSOR_DESCRIPTIONS: tuple[KindleSensorDescription, ...] = (
 )
 
 
-PERSISTENT_BATTERY_KEYS = frozenset({"battery_pct", "battery_mv", "battery_ma"})
+PERSISTENT_BATTERY_KEYS = frozenset({"battery_pct", "battery_mv", "battery_ma", "battery_mah", "battery_temp_c"})
 
 
 async def async_setup_entry(
@@ -135,7 +193,10 @@ class KindleSensor(KindleEntity, SensorEntity, RestoreEntity):
         if last is None or last.state in (STATE_UNKNOWN, STATE_UNAVAILABLE, ""):
             return
         try:
-            self._restored_value = int(round(float(last.state)))
+            if self.entity_description.key == "battery_temp_c":
+                self._restored_value = round(float(last.state), 1)
+            else:
+                self._restored_value = int(round(float(last.state)))
         except (TypeError, ValueError):
             self._restored_value = None
 

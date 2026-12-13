@@ -687,38 +687,118 @@ def read_charger_present() -> Optional[bool]:
     return None
 
 
-def read_battery_info() -> Dict[str, Optional[int]]:
-    """Read battery percentage, mV, and mA via gasgauge-info with sysfs fallback."""
+def read_battery_info() -> Dict[str, Optional[Any]]:
+    """Read battery percentage, mV, mA, mAh, temp (°C), and cycle count (PW2)."""
     pct = _parse_first_int(run_cmd(["gasgauge-info", "-c"]))
     mv = _parse_first_int(run_cmd(["gasgauge-info", "-v"]))
     ma = _parse_first_int(run_cmd(["gasgauge-info", "-l"]))
+    mah = _parse_first_int(run_cmd(["gasgauge-info", "-m"]))
+    temp_f = _parse_first_int(run_cmd(["gasgauge-info", "-k"]))
+    cycles: Optional[int] = None
 
-    if pct is None:
-        import glob
+    import glob
 
-        for base in sorted(glob.glob("/sys/class/power_supply/*")):
-            cap_p = os.path.join(base, "capacity")
-            if os.path.exists(cap_p):
-                try:
+    for base in sorted(glob.glob("/sys/class/power_supply/*")):
+        cap_p = os.path.join(base, "capacity")
+        if os.path.exists(cap_p):
+            try:
+                if pct is None:
                     with open(cap_p, "r", encoding="ascii", errors="ignore") as fh:
                         pct = _parse_first_int(fh.read())
-                    v_p = os.path.join(base, "voltage_now")
-                    c_p = os.path.join(base, "current_now")
-                    if mv is None and os.path.exists(v_p):
-                        with open(v_p, "r", encoding="ascii", errors="ignore") as fh:
-                            v_raw = _parse_first_int(fh.read())
-                        if v_raw is not None:
-                            mv = v_raw // 1000 if v_raw > 10000 else v_raw
-                    if ma is None and os.path.exists(c_p):
-                        with open(c_p, "r", encoding="ascii", errors="ignore") as fh:
-                            c_raw = _parse_first_int(fh.read())
-                        if c_raw is not None:
-                            ma = c_raw // 1000 if abs(c_raw) > 10000 else c_raw
-                    break
-                except Exception:
-                    continue
+                v_p = os.path.join(base, "voltage_now")
+                c_p = os.path.join(base, "current_now")
+                if mv is None and os.path.exists(v_p):
+                    with open(v_p, "r", encoding="ascii", errors="ignore") as fh:
+                        v_raw = _parse_first_int(fh.read())
+                    if v_raw is not None:
+                        mv = v_raw // 1000 if v_raw > 10000 else v_raw
+                if ma is None and os.path.exists(c_p):
+                    with open(c_p, "r", encoding="ascii", errors="ignore") as fh:
+                        c_raw = _parse_first_int(fh.read())
+                    if c_raw is not None:
+                        ma = c_raw // 1000 if abs(c_raw) > 10000 else c_raw
+                if mah is None and os.path.exists(os.path.join(base, "charge_now")):
+                    with open(os.path.join(base, "charge_now"), "r", encoding="ascii", errors="ignore") as fh:
+                        mah = _parse_first_int(fh.read())
+                if temp_f is None and os.path.exists(os.path.join(base, "temp")):
+                    with open(os.path.join(base, "temp"), "r", encoding="ascii", errors="ignore") as fh:
+                        temp_f = _parse_first_int(fh.read())
+                if cycles is None and os.path.exists(os.path.join(base, "cycle_count")):
+                    with open(os.path.join(base, "cycle_count"), "r", encoding="ascii", errors="ignore") as fh:
+                        cycles = _parse_first_int(fh.read())
+                break
+            except Exception:
+                continue
 
-    return {"pct": pct, "mv": mv, "ma": ma}
+    temp_c: Optional[float] = None
+    if temp_f is not None:
+        # PW2 max77696-battery/temp & gasgauge-info -k report integer °F; >150 would indicate 0.1 °C
+        temp_c = round(temp_f / 10.0, 1) if temp_f > 150 else round((temp_f - 32.0) * 5.0 / 9.0, 1)
+
+    return {"pct": pct, "mv": mv, "ma": ma, "mah": mah, "temp_c": temp_c, "cycles": cycles}
+
+
+def read_pw2_system_sensors() -> Dict[str, Optional[Any]]:
+    """Read PW2 cover hall sensor, /mnt/us free MB, RAM usage %, and uptime seconds."""
+    cover_open: Optional[bool] = None
+    for hall_p in (
+        "/sys/devices/system/wario_hall/wario_hall0/hall_detect",
+        "/sys/devices/platform/wario_hall/hall_detect",
+    ):
+        try:
+            if os.path.exists(hall_p):
+                with open(hall_p, "r", encoding="ascii", errors="ignore") as fh:
+                    hv = fh.read().strip()
+                if hv in ("0", "1"):
+                    cover_open = hv == "0"
+                    break
+        except Exception:
+            pass
+
+    storage_free_mb: Optional[int] = None
+    try:
+        if os.path.exists("/mnt/us"):
+            st = os.statvfs("/mnt/us")
+            storage_free_mb = int((st.f_bavail * st.f_frsize) // (1024 * 1024))
+    except Exception:
+        pass
+
+    memory_used_pct: Optional[float] = None
+    try:
+        if os.path.exists("/proc/meminfo"):
+            mem: Dict[str, int] = {}
+            with open("/proc/meminfo", "r", encoding="ascii", errors="ignore") as fh:
+                for line in fh:
+                    if ":" in line:
+                        k, rest = line.split(":", 1)
+                        val = _parse_first_int(rest)
+                        if val is not None:
+                            mem[k.strip()] = val
+            total = mem.get("MemTotal")
+            if total and total > 0:
+                avail = mem.get("MemAvailable")
+                if avail is None:
+                    avail = mem.get("MemFree", 0) + mem.get("Buffers", 0) + mem.get("Cached", 0)
+                memory_used_pct = round(max(0.0, min(100.0, (total - avail) * 100.0 / total)), 1)
+    except Exception:
+        pass
+
+    uptime_sec: Optional[int] = None
+    try:
+        if os.path.exists("/proc/uptime"):
+            with open("/proc/uptime", "r", encoding="ascii", errors="ignore") as fh:
+                first = (fh.read().strip().split() or [""])[0]
+            if first:
+                uptime_sec = int(float(first))
+    except Exception:
+        pass
+
+    return {
+        "cover_open": cover_open,
+        "storage_free_mb": storage_free_mb,
+        "memory_used_pct": memory_used_pct,
+        "uptime_sec": uptime_sec,
+    }
 
 
 def detect_wlan_iface() -> str:

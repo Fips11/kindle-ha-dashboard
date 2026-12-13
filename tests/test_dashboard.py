@@ -1434,6 +1434,31 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
                     hnd.close()
                     app.logger.removeHandler(hnd)
 
+    def test_pw2_hardware_sensors_and_status_snapshot(self):
+        orig_run = common.run_cmd
+        common.run_cmd = lambda cmd, timeout=3.0: (
+            "82%" if cmd == ["gasgauge-info", "-c"]
+            else "4050 mV" if cmd == ["gasgauge-info", "-v"]
+            else "-120 mA" if cmd == ["gasgauge-info", "-l"]
+            else "1120 mAh" if cmd == ["gasgauge-info", "-m"]
+            else "80" if cmd == ["gasgauge-info", "-k"]
+            else ""
+        )
+        try:
+            b = common.read_battery_info()
+            self.assertEqual(b["pct"], 82)
+            self.assertEqual(b["mv"], 4050)
+            self.assertEqual(b["ma"], -120)
+            self.assertEqual(b["mah"], 1120)
+            self.assertEqual(b["temp_c"], 26.7)
+            sys_s = common.read_pw2_system_sensors()
+            self.assertIn("cover_open", sys_s)
+            self.assertIn("storage_free_mb", sys_s)
+            self.assertIn("memory_used_pct", sys_s)
+            self.assertIn("uptime_sec", sys_s)
+        finally:
+            common.run_cmd = orig_run
+
 
 if __name__ == "__main__":
     unittest.main()

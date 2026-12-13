@@ -97,6 +97,12 @@
       "battery": { "name": "Battery" },
       "battery_voltage": { "name": "Battery voltage" },
       "battery_current": { "name": "Battery current" },
+      "battery_mah": { "name": "Battery capacity (mAh)" },
+      "battery_temp": { "name": "Battery temperature" },
+      "battery_cycles": { "name": "Battery charge cycles" },
+      "storage_free": { "name": "Free storage" },
+      "memory_used": { "name": "Memory usage" },
+      "uptime": { "name": "System uptime" },
       "wifi_signal": { "name": "Wi-Fi signal" },
       "active_view": { "name": "Active view" },
       "last_sync": { "name": "Last sync" },
@@ -114,7 +120,8 @@
     "binary_sensor": {
       "charging": { "name": "Charging" },
       "dashboard_active": { "name": "Dashboard active" },
-      "unlocked": { "name": "Pattern lock" }
+      "unlocked": { "name": "Pattern lock" },
+      "cover_open": { "name": "Cover" }
     },
     "light": {
       "frontlight": { "name": "Frontlight" }

@@ -695,11 +695,19 @@ class TouchDashboardApp:
         if not base_url or not token or not self._device_id:
             return False
         batt_ma = batt_info.get("ma")
+        sys_sens = common.read_pw2_system_sensors()
         payload: Dict[str, Any] = {
             "device_id": self._device_id,
             "battery_pct": batt_info.get("pct"),
             "battery_mv": batt_info.get("mv"),
             "battery_ma": batt_ma,
+            "battery_mah": batt_info.get("mah"),
+            "battery_temp_c": batt_info.get("temp_c"),
+            "battery_cycles": batt_info.get("cycles"),
+            "cover_open": sys_sens.get("cover_open"),
+            "storage_free_mb": sys_sens.get("storage_free_mb"),
+            "memory_used_pct": sys_sens.get("memory_used_pct"),
+            "uptime_sec": sys_sens.get("uptime_sec"),
             "charging": bool(batt_ma is not None and batt_ma > 0),
             "frontlight": int(fl),
             "frontlight_max": self.frontlight_max,
@@ -912,6 +920,7 @@ class TouchDashboardApp:
             self._mac = mac
 
         batt_info = common.read_battery_info()
+        sys_sens = common.read_pw2_system_sensors()
         batt_pct = batt_info["pct"]
         batt_mv = batt_info["mv"]
         batt_ma = batt_info["ma"]
@@ -948,6 +957,13 @@ class TouchDashboardApp:
             "battery_pct": batt_pct,
             "battery_mv": batt_mv,
             "battery_ma": batt_ma,
+            "battery_mah": batt_info.get("mah"),
+            "battery_temp_c": batt_info.get("temp_c"),
+            "battery_cycles": batt_info.get("cycles"),
+            "cover_open": sys_sens.get("cover_open"),
+            "storage_free_mb": sys_sens.get("storage_free_mb"),
+            "memory_used_pct": sys_sens.get("memory_used_pct"),
+            "uptime_sec": sys_sens.get("uptime_sec"),
             "charging": bool(batt_ma is not None and batt_ma > 0),
             "frontlight": fl,
             "frontlight_max": self.frontlight_max,
