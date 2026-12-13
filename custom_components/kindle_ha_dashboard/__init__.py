@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import voluptuous as vol
 
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.lovelace import LOVELACE_DATA
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -165,8 +169,40 @@ def _register_services(hass: HomeAssistant) -> None:
         )
 
 
+CARD_STATIC_URL = "/kindle_ha_dashboard_static"
+CARD_RESOURCE_URL = f"{CARD_STATIC_URL}/kindle-3d-map-card.js?v=1"
+
+
+async def _async_register_lovelace_card(hass: HomeAssistant) -> None:
+    """Serve kindle-3d-map-card.js statically and auto-register it as a Lovelace resource."""
+    if hass.data.get(f"{DOMAIN}_card_registered"):
+        return
+    www_dir = Path(__file__).resolve().parent / "www"
+    if not www_dir.is_dir():
+        return
+    try:
+        if hasattr(hass, "http") and hass.http is not None:
+            await hass.http.async_register_static_paths(
+                [StaticPathConfig(CARD_STATIC_URL, str(www_dir), cache_headers=False)]
+            )
+    except Exception:
+        return
+    hass.data[f"{DOMAIN}_card_registered"] = True
+
+    try:
+        lovelace = hass.data.get(LOVELACE_DATA)
+        resources = getattr(lovelace, "resources", None)
+        if resources is not None and hasattr(resources, "async_items") and hasattr(resources, "async_create_item"):
+            existing = [str(item.get("url") or "") for item in resources.async_items()]
+            if not any("kindle-3d-map-card.js" in u for u in existing):
+                await resources.async_create_item({"res_type": "module", "url": CARD_RESOURCE_URL})
+    except Exception:
+        pass
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: KindleConfigEntry) -> bool:
     """Set up Kindle HA E-Ink Dashboard from a config entry."""
+    await _async_register_lovelace_card(hass)
     coordinator = KindleCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator

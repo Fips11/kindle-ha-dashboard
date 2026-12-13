@@ -327,3 +327,11 @@ def test_pw2_wifi_tracking_menu_renders_cleanly(tmp_path):
     assert os.path.exists(out_cap)
     cap_actions = {h[0] for h in hits_cap}
     assert {"wifi_capture_upright", "wifi_capture_finish", "wifi_capture_cancel"}.issubset(cap_actions)
+
+
+def test_ha_3d_map_lovelace_card_present():
+    card_path = os.path.join(REPO_ROOT, "custom_components", "kindle_ha_dashboard", "www", "kindle-3d-map-card.js")
+    assert os.path.isfile(card_path)
+    txt = open(card_path, "r", encoding="utf-8").read()
+    assert "customElements.define(\"kindle-3d-map-card\"" in txt
+    assert "Router (0,0,0)" in txt

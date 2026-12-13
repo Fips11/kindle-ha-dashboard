@@ -55,7 +55,7 @@ $lines.Add("if [ -d /config ]; then BASE=/config; elif [ -d /homeassistant ]; th
 $lines.Add('TARGET="$BASE/custom_components/kindle_ha_dashboard"')
 $lines.Add('mkdir -p "$TARGET/translations"')
 
-$textExts = @(".py", ".json", ".txt", ".yaml", ".yml", ".md")
+$textExts = @(".py", ".json", ".txt", ".yaml", ".yml", ".md", ".js")
 foreach ($f in $files) {
     $rel = $f.FullName.Substring($LocalCompDir.Length + 1).Replace("\", "/")
     if ($textExts -contains $f.Extension.ToLowerInvariant()) {
