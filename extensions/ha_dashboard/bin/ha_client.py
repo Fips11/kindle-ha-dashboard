@@ -348,3 +348,19 @@ def call_service(
     resp = _SESSION.post(url, headers=_auth_headers(token), json=body, timeout=timeout)
     resp.raise_for_status()
     return int(resp.status_code)
+
+
+def fire_event(
+    base_url: str,
+    token: str,
+    event_type: str,
+    event_data: Dict[str, Any],
+    timeout: float = 5.0,
+) -> int:
+    """Fire a custom event on Home Assistant via POST /api/events/<event_type>."""
+    if not base_url or not token:
+        raise ValueError("Missing HA_URL or HA_TOKEN")
+    url = f"{base_url.rstrip('/')}/api/events/{event_type}"
+    resp = _SESSION.post(url, headers=_auth_headers(token), json=event_data, timeout=timeout)
+    resp.raise_for_status()
+    return int(resp.status_code)

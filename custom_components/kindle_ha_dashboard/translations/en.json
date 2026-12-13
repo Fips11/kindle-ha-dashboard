@@ -100,6 +100,7 @@
       "wifi_signal": { "name": "Wi-Fi signal" },
       "active_view": { "name": "Active view" },
       "last_sync": { "name": "Last sync" },
+      "last_seen": { "name": "Last seen" },
       "ip_address": { "name": "IP address" }
     },
     "binary_sensor": {

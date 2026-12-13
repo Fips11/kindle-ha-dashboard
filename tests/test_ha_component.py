@@ -118,6 +118,9 @@ class TestHaCustomComponent(unittest.TestCase):
 
         self.assertTrue(mod.is_ip_literal("192.0.2.10"))
         self.assertFalse(mod.is_ip_literal("homeassistant.local"))
+        self.assertEqual(mod.format_host_for_url("192.0.2.10"), "192.0.2.10")
+        self.assertEqual(mod.format_host_for_url("fe80::1"), "[fe80::1]")
+        self.assertEqual(mod.EVENT_TELEMETRY, "kindle_ha_dashboard_telemetry")
         self.assertEqual(mod.normalize_ha_url("http://192.0.2.10:8123/"), "http://192.0.2.10:8123")
         with self.assertRaises(ValueError):
             mod.normalize_ha_url("ftp://192.0.2.10")

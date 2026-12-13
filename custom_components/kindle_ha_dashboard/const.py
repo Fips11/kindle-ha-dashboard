@@ -14,6 +14,7 @@ API_TIMEOUT = 8
 DEFAULT_DASHBOARD_PATH = "kindle-dashboard"
 ZEROCONF_SERVICE_TYPE = "_kindle-ha._tcp.local."
 MANUAL_DEVICE_KEY = "__manual__"
+EVENT_TELEMETRY = "kindle_ha_dashboard_telemetry"
 
 SERVICE_PUSH_HA_PROFILE = "push_ha_profile"
 ATTR_DEVICE_ID = "device_id"

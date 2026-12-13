@@ -1305,6 +1305,75 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
                     hnd.close()
                     app.logger.removeHandler(hnd)
 
+    def test_sleep_wakeup_telemetry_push_to_ha(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        received: list = []
+
+        class _MockHaHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                pass
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                received.append(
+                    {
+                        "path": self.path,
+                        "auth": self.headers.get("Authorization"),
+                        "body": json.loads(raw.decode("utf-8")),
+                    }
+                )
+                resp = b'{"message":"Event kindle_ha_dashboard_telemetry fired."}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _MockHaHandler)
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg_path = os.path.join(tmp, "config.sh")
+                with open(cfg_path, "w", encoding="utf-8") as fh:
+                    fh.write(
+                        f'HA_URL="http://127.0.0.1:{httpd.server_port}"\n'
+                        'HA_TOKEN="mock-ha-token"\n'
+                        'SLEEP_DASHBOARD_PATH="night-dash"\n'
+                        f'LOG_FILE="{os.path.join(tmp, "sleep_tel.log")}"\n'
+                    )
+                app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+                app._device_id = "TESTKINDLE99"
+                app.ha_sync_str = "13:05:00"
+                try:
+                    ok = app._push_telemetry_to_ha(
+                        {"pct": 74, "mv": 3980, "ma": -22},
+                        fl=0,
+                        wifi_sig="4/5",
+                    )
+                    self.assertTrue(ok)
+                    self.assertEqual(len(received), 1)
+                    ev = received[0]
+                    self.assertEqual(ev["path"], "/api/events/kindle_ha_dashboard_telemetry")
+                    self.assertEqual(ev["auth"], "Bearer mock-ha-token")
+                    self.assertEqual(ev["body"]["device_id"], "TESTKINDLE99")
+                    self.assertEqual(ev["body"]["battery_pct"], 74)
+                    self.assertEqual(ev["body"]["battery_mv"], 3980)
+                    self.assertEqual(ev["body"]["battery_ma"], -22)
+                    self.assertFalse(ev["body"]["charging"])
+                    self.assertFalse(ev["body"]["dashboard_active"])
+                    self.assertEqual(ev["body"]["wifi_signal"], "4/5")
+                    self.assertEqual(ev["body"]["sleep_dashboard_path"], "night-dash")
+                finally:
+                    for hnd in list(app.logger.handlers):
+                        hnd.close()
+                        app.logger.removeHandler(hnd)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import logging
 import time
 from typing import Any
@@ -14,11 +15,12 @@ from homeassistant.components.lovelace import LOVELACE_DATA
 from homeassistant.components.network import async_get_source_ip
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ACCESS_TOKEN, CONF_HOST, CONF_PORT
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import (
     API_TIMEOUT,
@@ -147,6 +149,7 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.desired_sleep_dashboard: str = ""
         self.desired_sleep_interval_sec: int | None = None
         self.desired_sleep_settings_ts: int = 0
+        self.last_seen: datetime | None = None
         super().__init__(
             hass,
             _LOGGER,
@@ -174,13 +177,69 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.desired_sleep_settings_ts = int(time.time())
         self.async_update_listeners()
 
+    @callback
+    def async_handle_telemetry_event(self, event: Event) -> None:
+        """Accept battery & connectivity telemetry pushed by the Kindle on Sleep wakeup."""
+        raw = event.data
+        if not isinstance(raw, dict):
+            return
+        ev_dev_id = str(raw.get("device_id") or "").strip().upper()
+        if not ev_dev_id or (self.device_id and ev_dev_id != self.device_id):
+            return
+        if not self.device_id:
+            self.device_id = ev_dev_id
+
+        merged = dict(self.data or {})
+        merged["device_id"] = ev_dev_id
+
+        for int_key, lo, hi in (
+            ("battery_pct", 0, 100),
+            ("battery_mv", 0, 10000),
+            ("battery_ma", -10000, 10000),
+            ("frontlight", 0, 255),
+            ("frontlight_max", 1, 255),
+        ):
+            if raw.get(int_key) is not None:
+                try:
+                    val = int(raw[int_key])
+                    if lo <= val <= hi:
+                        merged[int_key] = val
+                except (TypeError, ValueError):
+                    pass
+
+        for bool_key in ("charging", "dashboard_active"):
+            if raw.get(bool_key) is not None:
+                merged[bool_key] = bool(raw[bool_key])
+
+        for str_key in ("wifi_signal", "ip", "sw_version", "sleep_dashboard_path", "ha_sync_str"):
+            if raw.get(str_key) is not None:
+                val_s = str(raw[str_key]).strip()
+                if val_s and len(val_s) <= 64:
+                    merged[str_key] = val_s
+
+        now = dt_util.utcnow()
+        self.last_seen = now
+        merged["last_seen"] = now
+        self.async_set_updated_data(merged)
+
     async def _async_update_data(self) -> dict[str, Any]:
         try:
             data = await async_fetch_kindle_status(self.hass, self.host, self.port)
         except HomeAssistantError as err:
+            # While the Kindle is intentionally in Sleep Display deep sleep, keep cached
+            # battery & last_seen telemetry permanently visible instead of unavailable.
+            if self.desired_sleep_mode and self.data:
+                cached = dict(self.data)
+                cached["dashboard_active"] = False
+                if self.last_seen is not None:
+                    cached["last_seen"] = self.last_seen
+                return cached
             raise UpdateFailed(str(err)) from err
         if data.get("device_id"):
             self.device_id = str(data["device_id"]).strip().upper()
+        now = dt_util.utcnow()
+        self.last_seen = now
+        data["last_seen"] = now
         # If the Kindle came back online in Interactive mode (e.g. manual Power-button wakeup),
         # mirror that back to the Sleep Mode switch so HA stays in sync.
         if (

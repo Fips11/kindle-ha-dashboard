@@ -154,10 +154,10 @@ You can switch dashboards at any time using the `Dashboard` dropdown entity on t
 
 ### Home Assistant Entities
 
-Once connected, the integration creates one device with 27 entities:
+Once connected, the integration creates one device with 28 entities:
 
 - Controls: `View`, `Dashboard`, `Sleep display dashboard`, `Sleep display mode`, `Frontlight` (on/off and brightness), `Frontlight brightness` (direct `0..24` slider), `Refresh now`, and `Lock now`.
-- Sensors: `Battery` (`%`), `Battery voltage` (`mV`), `Battery current` (`mA`), `Charging`, `Wi-Fi signal`, `Active view`, `Last sync`, `IP address`, `Dashboard active`, and `Pattern lock`.
+- Sensors: `Battery` (`%`), `Battery voltage` (`mV`), `Battery current` (`mA`), `Charging`, `Wi-Fi signal`, `Active view`, `Last sync`, `Last seen` (timestamp of last poll or sleep-wakeup telemetry push), `IP address`, `Dashboard active`, and `Pattern lock`.
 - Configuration & Updates: `Refresh interval`, `Sleep display interval`, `Display language` (`en`/`de`), `Lock mode`, `Lock timeout`, `Autostart`, `Full E-Ink refresh`, `Restart` (triggers a clean system reboot on the Kindle), and `Kindle app` (native Home Assistant `Update` entity that pushes the bundled Kindle app update locally over LAN).
 
 ## Sleep Display Mode (2nd Dashboard)
@@ -166,8 +166,8 @@ Besides the interactive touch dashboard (which stays awake via a 60-second `powe
 
 - Pick the second dashboard in Home Assistant via the `Sleep display dashboard` (`Schlaf-Dashboard`) dropdown and set the wakeup interval with `Sleep display interval` (60 to 86400 s). You can also set `SLEEP_DASHBOARD_PATH`, `SLEEP_INTERVAL_SEC`, `SLEEP_GRACE_SEC` (default `20` s), `SLEEP_FRONTLIGHT_LEVEL` (default `0`), and `AUTOSTART_MODE="sleep"` in `config.sh`.
 - Toggle it from Home Assistant with the `Sleep display mode` (`Schlaf-Modus`) switch, from the in-app `Menu -> Sleep Display (Low Power)`, or over SSH with `dashboard.sh sleep_start`.
-- Before every `rtcwake` suspend (both on start and after each wakeup), the Kindle always waits `SLEEP_GRACE_SEC` (default 20 seconds) so you can still access KUAL or SSH without getting locked out.
-- Wakeup pull from Home Assistant: `Sleep display mode`, `Sleep display dashboard`, and `Sleep display interval` stay editable in Home Assistant even while the Kindle is asleep. On its next wakeup cycle, the Kindle reads those settings from Home Assistant, applies any updated dashboard or interval, and automatically switches back to the interactive dashboard if `Sleep display mode` was turned off.
+- On initial entry into Sleep Display mode, the Kindle waits `SLEEP_GRACE_SEC` (default 20 seconds) before its first `rtcwake` suspend so you cannot accidentally lock yourself out.
+- Fast RTC wakeup cycles + battery telemetry push: `Sleep display mode`, `Sleep display dashboard`, and `Sleep display interval` stay editable in Home Assistant even while the Kindle is asleep. On each scheduled wakeup, the Kindle connects Wi-Fi, pushes its current battery and signal telemetry to Home Assistant (`kindle_ha_dashboard_telemetry` event, updating `Battery` and `Last seen` so battery values stay permanently visible during sleep instead of turning unavailable), checks whether `Sleep display mode` was turned off (switching straight back to the interactive dashboard if so), and otherwise refreshes the second dashboard and goes straight back to `rtcwake` sleep without waiting another 20 seconds.
 - Press the power button at any time during `rtcwake` sleep to wake the Kindle early: it detects the manual wakeup, exits Sleep Display mode automatically, and returns straight to the interactive touch dashboard (and Home Assistant syncs the `Sleep display mode` switch back to off).
 
 ## 3x3 Pattern Lock

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -14,11 +15,15 @@ from homeassistant.components.sensor import (
 from homeassistant.const import (
     EntityCategory,
     PERCENTAGE,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.util import dt as dt_util
 
 from .coordinator import KindleConfigEntry, KindleCoordinator
 from .entity import KindleEntity
@@ -88,6 +93,9 @@ SENSOR_DESCRIPTIONS: tuple[KindleSensorDescription, ...] = (
 )
 
 
+PERSISTENT_BATTERY_KEYS = frozenset({"battery_pct", "battery_mv", "battery_ma"})
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: KindleConfigEntry,
@@ -95,10 +103,14 @@ async def async_setup_entry(
 ) -> None:
     """Set up Kindle sensor entities."""
     coordinator = entry.runtime_data
-    async_add_entities(KindleSensor(coordinator, desc) for desc in SENSOR_DESCRIPTIONS)
+    entities: list[SensorEntity] = [
+        KindleSensor(coordinator, desc) for desc in SENSOR_DESCRIPTIONS
+    ]
+    entities.append(KindleLastSeenSensor(coordinator))
+    async_add_entities(entities)
 
 
-class KindleSensor(KindleEntity, SensorEntity):
+class KindleSensor(KindleEntity, SensorEntity, RestoreEntity):
     """Representation of a Kindle telemetry sensor."""
 
     entity_description: KindleSensorDescription
@@ -110,8 +122,68 @@ class KindleSensor(KindleEntity, SensorEntity):
     ) -> None:
         super().__init__(coordinator, description.key)
         self.entity_description = description
+        self._restored_value: Any = None
+        self._persist_during_sleep = description.key in PERSISTENT_BATTERY_KEYS
+
+    async def async_added_to_hass(self) -> None:
+        """Restore last battery reading across Home Assistant restarts."""
+        await super().async_added_to_hass()
+        if not self._persist_during_sleep:
+            return
+        last = await self.async_get_last_state()
+        if last is None or last.state in (STATE_UNKNOWN, STATE_UNAVAILABLE, ""):
+            return
+        try:
+            self._restored_value = int(round(float(last.state)))
+        except (TypeError, ValueError):
+            self._restored_value = None
+
+    @property
+    def available(self) -> bool:
+        """Keep battery telemetry permanently visible even while Kindle is sleeping."""
+        if self._persist_during_sleep and self.native_value is not None:
+            return True
+        return super().available
 
     @property
     def native_value(self) -> Any:
         val = (self.coordinator.data or {}).get(self.entity_description.json_key)
-        return val if val != "" else None
+        if val not in (None, ""):
+            return val
+        if self._persist_during_sleep:
+            return self._restored_value
+        return None
+
+
+class KindleLastSeenSensor(KindleEntity, SensorEntity, RestoreEntity):
+    """Timestamp of the last successful poll or Sleep-wakeup telemetry push."""
+
+    _attr_translation_key = "last_seen"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:clock-check-outline"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "last_seen")
+        self._restored_dt: datetime | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Restore last seen timestamp across Home Assistant restarts."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is None or last.state in (STATE_UNKNOWN, STATE_UNAVAILABLE, ""):
+            return
+        parsed = dt_util.parse_datetime(last.state)
+        if parsed is not None:
+            self._restored_dt = dt_util.as_utc(parsed)
+            if self.coordinator.last_seen is None:
+                self.coordinator.last_seen = self._restored_dt
+
+    @property
+    def available(self) -> bool:
+        """Stay available whenever a last connection timestamp is known."""
+        return self.native_value is not None
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self.coordinator.last_seen or self._restored_dt

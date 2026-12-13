@@ -18,6 +18,7 @@ from .const import (
     ATTR_HA_TOKEN,
     ATTR_HA_URL,
     DOMAIN,
+    EVENT_TELEMETRY,
     SERVICE_PUSH_HA_PROFILE,
 )
 from .coordinator import KindleConfigEntry, KindleCoordinator, async_resolve_default_ha_url
@@ -105,6 +106,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: KindleConfigEntry) -> bo
     coordinator = KindleCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    entry.async_on_unload(
+        hass.bus.async_listen(EVENT_TELEMETRY, coordinator.async_handle_telemetry_event)
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _register_services(hass)
     return True

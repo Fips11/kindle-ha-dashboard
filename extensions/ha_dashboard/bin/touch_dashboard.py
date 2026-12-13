@@ -50,6 +50,8 @@ SLEEP_OUT_PNG = "/tmp/ha_dashboard_sleep.png"
 SLEEP_LOVELACE_CACHE = "/tmp/ha_dashboard_sleep_lovelace.json"
 SLEEP_STARTED_FILE = "/tmp/ha_dashboard_sleep_started.ts"
 EXIT_SWITCH_TO_INTERACTIVE = 10
+TELEMETRY_EVENT = "kindle_ha_dashboard_telemetry"
+SW_VERSION = "1.9.0"
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
@@ -668,6 +670,47 @@ class TouchDashboardApp:
             return True
         return False
 
+    def _push_telemetry_to_ha(
+        self,
+        batt_info: Dict[str, Optional[int]],
+        fl: int,
+        wifi_sig: str,
+    ) -> bool:
+        """Push Kindle battery & connectivity telemetry to HA during brief Sleep wakeups."""
+        base_url = str(self.cfg.get("HA_URL") or "").strip()
+        token = str(self.cfg.get("HA_TOKEN") or "").strip()
+        if not base_url or not token or not self._device_id:
+            return False
+        batt_ma = batt_info.get("ma")
+        payload: Dict[str, Any] = {
+            "device_id": self._device_id,
+            "battery_pct": batt_info.get("pct"),
+            "battery_mv": batt_info.get("mv"),
+            "battery_ma": batt_ma,
+            "charging": bool(batt_ma is not None and batt_ma > 0),
+            "frontlight": int(fl),
+            "frontlight_max": self.frontlight_max,
+            "wifi_signal": wifi_sig,
+            "ip": self._ip,
+            "sw_version": SW_VERSION,
+            "sleep_dashboard_path": self.sleep_dashboard_path
+            or self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard"),
+            "ha_sync_str": self.ha_sync_str,
+            "dashboard_active": False,
+        }
+        try:
+            ha_client.fire_event(base_url, token, TELEMETRY_EVENT, payload, timeout=5.0)
+            self.logger.info(
+                "Pushed sleep wakeup telemetry to HA (batt=%s%%, mv=%s, ma=%s)",
+                payload["battery_pct"],
+                payload["battery_mv"],
+                payload["battery_ma"],
+            )
+            return True
+        except Exception as exc:
+            self.logger.warning("Failed pushing sleep telemetry to HA: %s", exc)
+            return False
+
     def render_sleep_display(self, out_path: str = SLEEP_OUT_PNG, check_ha_wakeup: bool = True) -> int:
         """Fetch and render the 2nd (Sleep Display) dashboard full-screen without controls.
 
@@ -676,12 +719,23 @@ class TouchDashboardApp:
         """
         base_url = self.cfg["HA_URL"]
         token = self.cfg["HA_TOKEN"]
+        batt_info = common.read_battery_info()
+        fl = get_frontlight()
+        wifi_sig = common.run_cmd(["lipc-get-prop", "com.lab126.wifid", "signalStrength"]) or ""
+        ip, mac = device_server.get_wlan_info(self._wlan_iface)
+        if ip:
+            self._ip = ip
+        if mac:
+            self._mac = mac
+
         states_fetched = False
+        telemetry_pushed = False
         for attempt in range(4):
             try:
                 self.states = ha_client.fetch_states(base_url, token)
                 self.ha_sync_str = time.strftime("%H:%M:%S")
                 states_fetched = True
+                telemetry_pushed = self._push_telemetry_to_ha(batt_info, fl, wifi_sig)
                 if check_ha_wakeup and self._sync_sleep_settings_from_ha(self.states):
                     return EXIT_SWITCH_TO_INTERACTIVE
                 break
@@ -701,20 +755,27 @@ class TouchDashboardApp:
         self.views = []
         self.view_idx = 0
         self.history_cache.clear()
-        self.last_action = i18n.t(self.ui_lang, "sleep_display_toast", dash=target_dash, grace=grace_sec)
+        is_first_cycle = os.environ.get("SLEEP_FIRST_CYCLE", "0") == "1"
+        if is_first_cycle and grace_sec > 0:
+            self.last_action = i18n.t(self.ui_lang, "sleep_display_toast", dash=target_dash, grace=grace_sec)
+        else:
+            self.last_action = i18n.t(
+                self.ui_lang, "sleep_display_toast_fast", dash=target_dash, sync=self.ha_sync_str
+            )
         self.load_data(
             force_config=True,
             force_history=True,
             dash_path=target_dash,
             cache_path=SLEEP_LOVELACE_CACHE,
         )
+        if not telemetry_pushed and self.states:
+            self._push_telemetry_to_ha(batt_info, fl, wifi_sig)
         if check_ha_wakeup and not states_fetched and self.states:
             if self._sync_sleep_settings_from_ha(self.states):
                 return EXIT_SWITCH_TO_INTERACTIVE
-        batt_info = common.read_battery_info()
         telemetry = {
             "batt": f"{batt_info['pct']}%" if batt_info["pct"] is not None else "?",
-            "fl": get_frontlight(),
+            "fl": fl,
             "fl_max": self.frontlight_max,
         }
         hist_map = self.load_view_history(force=False)
@@ -863,7 +924,7 @@ class TouchDashboardApp:
             "device_id": self._device_id,
             "name": self.model_name,
             "model": self.model_name,
-            "sw_version": "1.8.2",
+            "sw_version": SW_VERSION,
             "screen_width": self.width,
             "screen_height": self.height,
             "mac": self._mac,

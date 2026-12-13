@@ -301,7 +301,7 @@ cleanup_sleep_loop() {
 }
 
 do_sleep_once() {
-    "$PYTHON" "${EXT_DIR}/bin/touch_dashboard.py" --render-sleep
+    SLEEP_FIRST_CYCLE="${1:-0}" "$PYTHON" "${EXT_DIR}/bin/touch_dashboard.py" --render-sleep
 }
 
 interruptible_sleep() {
@@ -321,6 +321,7 @@ do_sleep_loop() {
     fi
     date +%s > "$SLEEP_STARTED_FILE" 2>/dev/null || true
     _rtc_dev="$(detect_rtc_device)"
+    _first_cycle=1
     log_msg "INFO" "Sleep Display loop started (PID=$$, dashboard=${SLEEP_DASHBOARD_PATH:-$HA_DASHBOARD_PATH}, interval=${SLEEP_INTERVAL_SEC:-300}s, grace=${SLEEP_GRACE_SEC:-20}s, mode=${SLEEP_MODE}, rtc=${_rtc_dev:-none})"
 
     while true; do
@@ -328,7 +329,7 @@ do_sleep_loop() {
         lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
         lipc-set-prop -i com.lab126.powerd deferSuspend 60000 >/dev/null 2>&1 || true
         wait_for_wifi || log_msg "WARN" "Wi-Fi not ready before Sleep Display render"
-        do_sleep_once
+        do_sleep_once "$_first_cycle"
         rc=$?
         if [ "$rc" -eq 10 ]; then
             log_msg "INFO" "HA requested switch back to Interactive Dashboard"
@@ -348,13 +349,14 @@ do_sleep_loop() {
         _interval="${SLEEP_INTERVAL_SEC:-${REFRESH_INTERVAL_SEC:-300}}"
         _grace="${SLEEP_GRACE_SEC:-20}"
 
-        # Always keep the Kindle awake for SLEEP_GRACE_SEC (default 20s) before suspending
-        # so the user can never be locked out from KUAL or SSH.
-        if [ "$_grace" -gt 0 ] 2>/dev/null; then
+        # Keep the Kindle awake for SLEEP_GRACE_SEC (default 20s) on the initial sleep entry
+        # so the user cannot be locked out; subsequent RTC wakeups go straight back to sleep.
+        if [ "$_first_cycle" -eq 1 ] && [ "$_grace" -gt 0 ] 2>/dev/null; then
             lipc-set-prop -i com.lab126.powerd deferSuspend $(( (_grace + 15) * 1000 )) >/dev/null 2>&1 || true
-            log_msg "INFO" "Sleep Display grace window: ${_grace}s before suspend"
+            log_msg "INFO" "Sleep Display initial grace window: ${_grace}s before suspend"
             interruptible_sleep "$_grace"
         fi
+        _first_cycle=0
 
         if [ -n "${SLEEP_FRONTLIGHT_LEVEL:-}" ]; then
             lipc-set-prop -i com.lab126.powerd flIntensity "$SLEEP_FRONTLIGHT_LEVEL" >/dev/null 2>&1 || true
