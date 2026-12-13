@@ -265,6 +265,13 @@ class TouchDashboardApp:
         self.grabbed_dev: Any = None
         self.show_controls = str(self.cfg.get("SHOW_CONTROLS", "1")).strip() != "0"
         self.sleep_dashboard_path = str(self.cfg.get("SLEEP_DASHBOARD_PATH", "") or "").strip()
+        try:
+            self.on_charge_behavior = common.validate_on_charge_behavior(
+                self.cfg.get("ON_CHARGE_BEHAVIOR", "wake_interactive")
+            )
+        except ValueError:
+            self.on_charge_behavior = "wake_interactive"
+        self._last_charger_present: Optional[bool] = common.read_charger_present()
         self.allow_remote_update = str(self.cfg.get("ALLOW_REMOTE_UPDATE", "0")).strip() == "1"
         self._pending_sleep_handoff = False
         self._pending_reboot = False
@@ -851,6 +858,7 @@ class TouchDashboardApp:
                     "show_controls": bool(self.show_controls),
                     "lock_mode": self.lock_mode,
                     "remote_update_enabled": bool(self.allow_remote_update),
+                    "on_charge_behavior": self.on_charge_behavior,
                 },
                 telemetry=telemetry,
                 last_action=self.last_action,
@@ -957,6 +965,7 @@ class TouchDashboardApp:
             "ui_lang": self.ui_lang,
             "show_controls": bool(self.show_controls),
             "remote_update_enabled": bool(self.allow_remote_update),
+            "on_charge_behavior": self.on_charge_behavior,
             "ip_filter_mode": self.ip_filter_mode,
             "allowed_ips": list(self.allowed_ips),
             "blocked_ips": list(self.blocked_ips),
@@ -1093,6 +1102,12 @@ class TouchDashboardApp:
                         self.cfg["UI_LANG"] = lang
                         updates["UI_LANG"] = lang
                         self.renderer.set_language(lang)
+                    if "on_charge_behavior" in cmd and cmd["on_charge_behavior"] is not None:
+                        ocb = common.validate_on_charge_behavior(str(cmd["on_charge_behavior"]))
+                        self.on_charge_behavior = ocb
+                        self.cfg["ON_CHARGE_BEHAVIOR"] = ocb
+                        updates["ON_CHARGE_BEHAVIOR"] = ocb
+                        self._last_charger_present = common.read_charger_present()
                     if updates:
                         common.update_config_values(updates, self.cfg_path)
                     if reload_dash:
@@ -1375,6 +1390,20 @@ class TouchDashboardApp:
                 except Exception as exc:
                     self.logger.warning("Failed to save LOCK_MODE: %s", exc)
                 self.last_action = i18n.t(self.ui_lang, "menu_lock", mode=nxt)
+                return (True, False)
+            if action == "menu_cycle_charge":
+                order = common.ON_CHARGE_MODES
+                nxt = order[(order.index(self.on_charge_behavior) + 1) % len(order)] if self.on_charge_behavior in order else "wake_interactive"
+                self.on_charge_behavior = nxt
+                self.cfg["ON_CHARGE_BEHAVIOR"] = nxt
+                try:
+                    common.update_config_values({"ON_CHARGE_BEHAVIOR": nxt}, self.cfg_path)
+                except Exception as exc:
+                    self.logger.warning("Failed to save ON_CHARGE_BEHAVIOR: %s", exc)
+                self._last_charger_present = common.read_charger_present()
+                self.last_action = i18n.t(
+                    self.ui_lang, "menu_charge_toast", mode=i18n.t(self.ui_lang, f"charge_mode_{nxt}")
+                )
                 return (True, False)
             if action == "menu_reboot":
                 self._pending_reboot = True
@@ -2002,8 +2031,24 @@ class TouchDashboardApp:
                     self._keep_awake()
                     last_keepalive_ts = now_loop
 
+                cur_chg = common.read_charger_present()
+                if (
+                    self.on_charge_behavior == "follow_power"
+                    and self._last_charger_present is True
+                    and cur_chg is False
+                ):
+                    self.logger.info("Charger unplugged under ON_CHARGE_BEHAVIOR=follow_power -> handing off to Sleep Display")
+                    self._last_charger_present = cur_chg
+                    self._pending_sleep_handoff = True
+                    self.running = False
+                    break
+                if cur_chg is not None:
+                    self._last_charger_present = cur_chg
+
                 timeout = max(1.0, current_refresh_sec() - (now_loop - last_refresh_ts))
                 timeout = min(timeout, max(1.0, 60.0 - (now_loop - last_keepalive_ts)))
+                if self.on_charge_behavior == "follow_power":
+                    timeout = min(timeout, 10.0)
                 if self.lock_mode == "full" and self.is_lock_enabled() and self.is_unlocked() and not self.lock_screen_active:
                     timeout = min(timeout, max(1.0, self.unlocked_until - now_loop))
 

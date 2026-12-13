@@ -129,6 +129,14 @@
           "en": "Englisch",
           "de": "Deutsch"
         }
+      },
+      "on_charge_behavior": {
+        "name": "Verhalten bei Laden/Entladen",
+        "state": {
+          "wake_interactive": "Interaktiv aufwecken",
+          "sync_only": "Nur Sync & weiterschlafen",
+          "follow_power": "Strom folgen (wach bei Laden)"
+        }
       }
     },
     "number": {

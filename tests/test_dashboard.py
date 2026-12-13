@@ -1374,6 +1374,56 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_on_charge_behavior_config_and_menu_cycle(self):
+        self.assertEqual(common.validate_on_charge_behavior("follow_power"), "follow_power")
+        with self.assertRaises(ValueError):
+            common.validate_on_charge_behavior("invalid_mode")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.sh")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    'HA_URL="http://127.0.0.1:8123"\n'
+                    'HA_TOKEN="tok"\n'
+                    'ON_CHARGE_BEHAVIOR="wake_interactive"\n'
+                    f'LOG_FILE="{os.path.join(tmp, "ocb.log")}"\n'
+                )
+            app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+            try:
+                self.assertEqual(app.on_charge_behavior, "wake_interactive")
+                # Simulate API set_config -> sync_only
+                done = threading.Event()
+                box: dict = {}
+                app._cmd_queue.put(({"action": "set_config", "on_charge_behavior": "sync_only"}, done, box))
+                app._process_pending_commands()
+                self.assertTrue(box.get("ok"))
+                self.assertEqual(app.on_charge_behavior, "sync_only")
+                self.assertEqual(common.parse_config(cfg_path)["ON_CHARGE_BEHAVIOR"], "sync_only")
+
+                # Simulate Options menu render + tap on menu_cycle_charge -> follow_power
+                out_png = os.path.join(tmp, "menu_opts.png")
+                hits = app.renderer.render_menu_screen(
+                    out_path=out_png,
+                    info={"on_charge_behavior": app.on_charge_behavior},
+                    telemetry={"batt": "90%", "fl": 4, "fl_max": 24},
+                    submenu="options",
+                )
+                charge_hit = next((h for h in hits if h[0] == "menu_cycle_charge"), None)
+                self.assertIsNotNone(charge_hit)
+                app.menu_screen_active = True
+                app.menu_submenu = "options"
+                app.hit_boxes = hits
+                cx = (charge_hit[1][0] + charge_hit[1][2]) // 2
+                cy = (charge_hit[1][1] + charge_hit[1][3]) // 2
+                redraw, _ = app.handle_gesture(cx, cy, cx, cy)
+                self.assertTrue(redraw)
+                self.assertEqual(app.on_charge_behavior, "follow_power")
+                self.assertEqual(common.parse_config(cfg_path)["ON_CHARGE_BEHAVIOR"], "follow_power")
+            finally:
+                for hnd in list(app.logger.handlers):
+                    hnd.close()
+                    app.logger.removeHandler(hnd)
+
 
 if __name__ == "__main__":
     unittest.main()

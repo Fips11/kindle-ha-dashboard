@@ -129,6 +129,14 @@
           "en": "English",
           "de": "German"
         }
+      },
+      "on_charge_behavior": {
+        "name": "Charger wakeup behavior",
+        "state": {
+          "wake_interactive": "Wake to interactive",
+          "sync_only": "Sync & return to sleep",
+          "follow_power": "Follow power (awake on charge)"
+        }
       }
     },
     "number": {

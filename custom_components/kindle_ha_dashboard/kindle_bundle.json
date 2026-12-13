@@ -1,7 +1,7 @@
 {
   "version": "1.9.0",
-  "sha256": "76573e33fc9a987c32979e39fcbb45a2d08ea87bf5e80d1b0e1106ee6c0c5221",
-  "size": 60381,
+  "sha256": "afdc49662f7e7b0c123d7abb44cbf8c548c0fbc0c0c9bbfad84e46daac24e57f",
+  "size": 61733,
   "files": [
     "bin/common.py",
     "bin/dashboard.sh",

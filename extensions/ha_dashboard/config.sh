@@ -27,6 +27,8 @@ SLEEP_INTERVAL_SEC=300
 SLEEP_GRACE_SEC=20
 SLEEP_FRONTLIGHT_LEVEL="0"
 SLEEP_RTC_DEVICE="/dev/rtc1"
+# Charger wakeup behavior in Sleep mode: wake_interactive | sync_only | follow_power
+ON_CHARGE_BEHAVIOR="wake_interactive"
 # Autostart mode on boot: interactive | sleep
 AUTOSTART_MODE="interactive"
 FRONTLIGHT_LEVEL=""

@@ -23,6 +23,7 @@ SLEEP_INTERVAL_SEC=300
 SLEEP_GRACE_SEC=20
 SLEEP_FRONTLIGHT_LEVEL="0"
 SLEEP_RTC_DEVICE="/dev/rtc1"
+ON_CHARGE_BEHAVIOR="wake_interactive"
 AUTOSTART_MODE="interactive"
 FRONTLIGHT_LEVEL=""
 FRONTLIGHT_MAX=24
@@ -294,6 +295,20 @@ detect_rtc_device() {
     printf '%s' ""
 }
 
+read_charger_present() {
+    for _p in /sys/class/power_supply/max77696-charger/present /sys/class/power_supply/mc13892_charger/present /sys/class/power_supply/*/present /sys/class/power_supply/*/online; do
+        if [ -r "$_p" ]; then
+            _val="$(cat "$_p" 2>/dev/null | tr -d '[:space:]')"
+            if [ "$_val" = "0" ] || [ "$_val" = "1" ]; then
+                printf '%s' "$_val"
+                return 0
+            fi
+        fi
+    done
+    printf '%s' ""
+    return 1
+}
+
 cleanup_sleep_loop() {
     lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
     rm -f "$SLEEP_PID_FILE" "$SLEEP_STARTED_FILE"
@@ -363,20 +378,33 @@ do_sleep_loop() {
         fi
         if [ "${SLEEP_MODE:-rtcwake}" = "rtcwake" ] && [ -x /usr/sbin/rtcwake ] && [ -n "$_rtc_dev" ]; then
             sync
+            _chg_before="$(read_charger_present || true)"
             _before_sleep="$(date +%s)"
             /usr/sbin/rtcwake -d "$_rtc_dev" -m mem -s "$_interval" >/dev/null 2>&1
             _rtc_rc=$?
             _after_sleep="$(date +%s)"
+            _chg_after="$(read_charger_present || true)"
             _slept=$((_after_sleep - _before_sleep))
             if [ "$_rtc_rc" -eq 0 ] && [ "$_interval" -ge 30 ] && [ "$_slept" -ge 2 ] && [ "$_slept" -lt $((_interval - 10)) ]; then
-                log_msg "INFO" "Manual wakeup detected (slept ${_slept}s < ${_interval}s) - switching to Interactive Dashboard"
-                trap - TERM INT EXIT
-                rm -f "$SLEEP_PID_FILE" "$SLEEP_STARTED_FILE"
-                lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
-                lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
-                wait_for_wifi || true
-                do_touch
-                exit 0
+                _chg_changed=0
+                if [ -n "$_chg_before" ] && [ -n "$_chg_after" ] && [ "$_chg_before" != "$_chg_after" ]; then
+                    _chg_changed=1
+                fi
+                _ob="${ON_CHARGE_BEHAVIOR:-wake_interactive}"
+                if [ "$_chg_changed" -eq 1 ] && [ "$_ob" = "sync_only" ]; then
+                    log_msg "INFO" "Charger change (${_chg_before}->${_chg_after}) with ON_CHARGE_BEHAVIOR=sync_only -> re-syncing and sleeping"
+                elif [ "$_chg_changed" -eq 1 ] && [ "$_ob" = "follow_power" ] && [ "$_chg_after" = "0" ]; then
+                    log_msg "INFO" "Charger unplugged (${_chg_before}->${_chg_after}) with ON_CHARGE_BEHAVIOR=follow_power -> staying in Sleep Display"
+                else
+                    log_msg "INFO" "Early wakeup detected (slept ${_slept}s < ${_interval}s, chg=${_chg_before}->${_chg_after}, mode=${_ob}) - switching to Interactive Dashboard"
+                    trap - TERM INT EXIT
+                    rm -f "$SLEEP_PID_FILE" "$SLEEP_STARTED_FILE"
+                    lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
+                    lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+                    wait_for_wifi || true
+                    do_touch
+                    exit 0
+                fi
             fi
             if [ "$_rtc_rc" -ne 0 ]; then
                 interruptible_sleep "$_interval"

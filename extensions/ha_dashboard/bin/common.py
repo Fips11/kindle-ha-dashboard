@@ -31,6 +31,7 @@ LOCK_HASH_RE = re.compile(r"^(|sha256\$[0-9a-f]{16}\$[0-9a-f]{64})$")
 SUPPORTED_LANGS = ("en", "de")
 IP_FILTER_MODES = ("blacklist", "allowlist")
 AUTOSTART_MODES = ("interactive", "sleep")
+ON_CHARGE_MODES = ("wake_interactive", "sync_only", "follow_power")
 
 DEFAULT_CONFIG: Dict[str, str] = {
     "UI_LANG": "en",
@@ -47,6 +48,7 @@ DEFAULT_CONFIG: Dict[str, str] = {
     "SLEEP_GRACE_SEC": "20",
     "SLEEP_FRONTLIGHT_LEVEL": "0",
     "SLEEP_RTC_DEVICE": "/dev/rtc1",
+    "ON_CHARGE_BEHAVIOR": "wake_interactive",
     "AUTOSTART_MODE": "interactive",
     "API_PORT": "8099",
     "API_TOKEN": "",
@@ -207,6 +209,16 @@ def validate_ip_filter_mode(mode: str) -> str:
     clean = str(mode or "").strip().lower()
     if clean not in IP_FILTER_MODES:
         raise ValueError(f"Invalid IP filter mode '{mode}' (allowed: blacklist, allowlist)")
+    return clean
+
+
+def validate_on_charge_behavior(mode: str) -> str:
+    """Validate charger wakeup behavior (wake_interactive | sync_only | follow_power)."""
+    clean = str(mode or "").strip().lower()
+    if clean not in ON_CHARGE_MODES:
+        raise ValueError(
+            f"Invalid on_charge_behavior '{mode}' (allowed: wake_interactive, sync_only, follow_power)"
+        )
     return clean
 
 
@@ -629,6 +641,38 @@ def scale_touch_point(
 def _parse_first_int(text: str) -> Optional[int]:
     m = re.search(r"-?\d+", text or "")
     return int(m.group(0)) if m else None
+
+
+def read_charger_present() -> Optional[bool]:
+    """Return True if USB/AC charger is present, False if unplugged, or None if unavailable."""
+    for path in (
+        "/sys/class/power_supply/max77696-charger/present",
+        "/sys/class/power_supply/mc13892_charger/present",
+    ):
+        try:
+            if os.path.exists(path):
+                with open(path, "r", encoding="ascii", errors="ignore") as fh:
+                    val = fh.read().strip()
+                if val in ("0", "1"):
+                    return val == "1"
+        except Exception:
+            pass
+    try:
+        ps_root = "/sys/class/power_supply"
+        if os.path.isdir(ps_root):
+            for entry in sorted(os.listdir(ps_root)):
+                if "battery" in entry.lower():
+                    continue
+                for fname in ("present", "online"):
+                    fpath = os.path.join(ps_root, entry, fname)
+                    if os.path.exists(fpath):
+                        with open(fpath, "r", encoding="ascii", errors="ignore") as fh:
+                            val = fh.read().strip()
+                        if val in ("0", "1"):
+                            return val == "1"
+    except Exception:
+        pass
+    return None
 
 
 def read_battery_info() -> Dict[str, Optional[int]]:

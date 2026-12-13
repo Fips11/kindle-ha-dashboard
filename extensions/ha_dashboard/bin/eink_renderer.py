@@ -1064,9 +1064,9 @@ class EinkDashboardRenderer:
                     255,
                 ),
             ]
-            oy = self._sy(140)
-            opt_h = self._sy(92)
-            opt_gap = self._sy(12)
+            oy = self._sy(138)
+            opt_h = self._sy(82)
+            opt_gap = self._sy(10)
             for idx_o, (bid, blbl, bg) in enumerate(opt_items):
                 row = idx_o // 2
                 col = idx_o % 2
@@ -1077,19 +1077,29 @@ class EinkDashboardRenderer:
                 draw.rectangle([bx0, by0_o, bx1, by1_o], fill=bg, outline=0, width=bw2)
                 lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(18))
                 lw = draw.textlength(lbl_fit, font=self.f_ctrl)
-                draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0_o + self._sy(34)), lbl_fit, font=self.f_ctrl, fill=0)
+                draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0_o + self._sy(28)), lbl_fit, font=self.f_ctrl, fill=0)
                 hit_boxes.append((bid, (bx0, by0_o, bx1, by1_o), None))
 
+            # Full-width On-Charge Behavior button
+            cb_mode = str(info.get("on_charge_behavior") or "wake_interactive")
+            cb_lbl = i18n.t(self.lang, "menu_charge_behavior", mode=i18n.t(self.lang, f"charge_mode_{cb_mode}"))
+            cy0, cy1 = self._sy(508), self._sy(582)
+            draw.rectangle([margin_outer, cy0, self.width - margin_outer, cy1], fill=255, outline=0, width=bw2)
+            cb_fit = truncate_px(draw, cb_lbl, self.f_ctrl, self.width - 2 * margin_outer - self._sx(24))
+            clw = draw.textlength(cb_fit, font=self.f_ctrl)
+            draw.text(((self.width - clw) / 2, cy0 + self._sy(26)), cb_fit, font=self.f_ctrl, fill=0)
+            hit_boxes.append(("menu_cycle_charge", (margin_outer, cy0, self.width - margin_outer, cy1), None))
+
             # Full-width Restart Kindle button
-            ry0, ry1 = self._sy(558), self._sy(638)
+            ry0, ry1 = self._sy(594), self._sy(668)
             draw.rectangle([margin_outer, ry0, self.width - margin_outer, ry1], fill=240, outline=0, width=bw2)
             reb_lbl = i18n.t(self.lang, "menu_reboot")
             reb_fit = truncate_px(draw, reb_lbl, self.f_ctrl, self.width - 2 * margin_outer - self._sx(24))
             rlw = draw.textlength(reb_fit, font=self.f_ctrl)
-            draw.text(((self.width - rlw) / 2, ry0 + self._sy(28)), reb_fit, font=self.f_ctrl, fill=0)
+            draw.text(((self.width - rlw) / 2, ry0 + self._sy(26)), reb_fit, font=self.f_ctrl, fill=0)
             hit_boxes.append(("menu_reboot", (margin_outer, ry0, self.width - margin_outer, ry1), None))
 
-            ay0, ay1 = self._sy(662), self._sy(712)
+            ay0, ay1 = self._sy(686), self._sy(736)
             bottom_buttons = [
                 ("menu_back_main", i18n.t(self.lang, "menu_back_main"), 255),
                 ("menu_close", i18n.t(self.lang, "btn_back"), 232),
