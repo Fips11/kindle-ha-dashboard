@@ -101,7 +101,15 @@
       "active_view": { "name": "Active view" },
       "last_sync": { "name": "Last sync" },
       "last_seen": { "name": "Last seen" },
-      "ip_address": { "name": "IP address" }
+      "ip_address": { "name": "IP address" },
+      "operating_mode": {
+        "name": "Operating mode",
+        "state": {
+          "interactive": "Interactive",
+          "sleep": "Sleep display",
+          "offline": "Offline / Stopped"
+        }
+      }
     },
     "binary_sensor": {
       "charging": { "name": "Charging" },

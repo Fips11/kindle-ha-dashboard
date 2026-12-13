@@ -107,6 +107,7 @@ async def async_setup_entry(
         KindleSensor(coordinator, desc) for desc in SENSOR_DESCRIPTIONS
     ]
     entities.append(KindleLastSeenSensor(coordinator))
+    entities.append(KindleOperatingModeSensor(coordinator))
     async_add_entities(entities)
 
 
@@ -187,3 +188,47 @@ class KindleLastSeenSensor(KindleEntity, SensorEntity, RestoreEntity):
     @property
     def native_value(self) -> datetime | None:
         return self.coordinator.last_seen or self._restored_dt
+
+
+OPERATING_MODE_OPTIONS = ["interactive", "sleep", "offline"]
+
+
+class KindleOperatingModeSensor(KindleEntity, SensorEntity, RestoreEntity):
+    """Persistent enum sensor (interactive | sleep | offline) for battery-vs-mode HA history."""
+
+    _attr_translation_key = "operating_mode"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = OPERATING_MODE_OPTIONS
+    _attr_icon = "mdi:state-machine"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "operating_mode")
+        self._restored_mode: str | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Restore last known operating mode across Home Assistant restarts."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is not None and last.state in OPERATING_MODE_OPTIONS:
+            self._restored_mode = last.state
+
+    @property
+    def available(self) -> bool:
+        """Stay available across sleep and offline periods for continuous HA history."""
+        return self.native_value is not None
+
+    @property
+    def native_value(self) -> str | None:
+        data = self.coordinator.data
+        if not self.coordinator.last_update_success:
+            if self.coordinator.desired_sleep_mode:
+                return "sleep"
+            if data is not None or self._restored_mode is not None:
+                return "offline"
+            return None
+        if isinstance(data, dict):
+            if data.get("dashboard_active") is True:
+                return "interactive"
+            if data.get("dashboard_active") is False or self.coordinator.desired_sleep_mode:
+                return "sleep"
+        return self._restored_mode or "offline"
