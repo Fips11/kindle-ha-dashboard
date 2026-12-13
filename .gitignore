@@ -13,6 +13,7 @@ __pycache__/
 # Secrets & local overrides
 .env
 *.local.sh
+*.local.ps1
 config.local.sh
 ha_profiles.json
 
