@@ -129,7 +129,15 @@
       "position_y": { "name": "Position Y" },
       "position_z": { "name": "Position Z" },
       "position_deviation": { "name": "Position deviation" },
-      "wifi_tracking_status": { "name": "Wi-Fi 3D tracking status" }
+      "wifi_tracking_status": { "name": "Wi-Fi 3D tracking status" },
+      "wifi_point_mode": {
+        "name": "Point Editor: Capture Type",
+        "state": {
+          "simple": "Simple",
+          "rotation_90": "Rotation (4x90°)",
+          "rotation_90_upright": "Rotation + Upright"
+        }
+      }
     },
     "binary_sensor": {
       "charging": { "name": "Charging" },
@@ -162,12 +170,13 @@
         "name": "Wi-Fi tracking interval"
       },
       "wifi_point_select": {
-        "name": "Edit Wi-Fi point"
+        "name": "Point Editor 1: Point"
       },
-      "wifi_point_axis": {
-        "name": "Wi-Fi point axis",
+      "wifi_point_role": {
+        "name": "Point Editor 3: Role",
         "state": {
-          "none": "Free (no axis)",
+          "none": "Free point",
+          "router": "Router (0,0,0)",
           "+x": "+X axis (y = 0)",
           "-x": "-X axis (y = 0)",
           "+y": "+Y axis (x = 0)",
@@ -176,17 +185,16 @@
       }
     },
     "text": {
-      "wifi_point_name": { "name": "Wi-Fi point name" }
+      "wifi_point_name": { "name": "Point Editor 2: Name" }
     },
     "number": {
       "frontlight_level": { "name": "Frontlight brightness" },
       "refresh_interval": { "name": "Refresh interval" },
       "sleep_interval": { "name": "Sleep display interval" },
       "lock_timeout": { "name": "Lock timeout" },
-      "wifi_point_x": { "name": "Wi-Fi point X" },
-      "wifi_point_y": { "name": "Wi-Fi point Y" },
-      "wifi_point_z": { "name": "Wi-Fi point Z" },
-      "wifi_point_distance": { "name": "Wi-Fi point distance" }
+      "wifi_point_x": { "name": "Point Editor 4: X" },
+      "wifi_point_y": { "name": "Point Editor 5: Y" },
+      "wifi_point_z": { "name": "Point Editor 6: Z" }
     },
     "switch": {
       "sleep_mode": { "name": "Sleep display mode" },
@@ -199,8 +207,8 @@
       "full_refresh": { "name": "Full E-Ink refresh" },
       "lock_now": { "name": "Lock now" },
       "reboot": { "name": "Restart" },
-      "wifi_point_save": { "name": "Save Wi-Fi point" },
-      "wifi_point_delete": { "name": "Delete Wi-Fi point" }
+      "wifi_point_save": { "name": "Point Editor 7: Save" },
+      "wifi_point_delete": { "name": "Point Editor 8: Delete" }
     },
     "update": {
       "app_update": { "name": "Kindle app" }

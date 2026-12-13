@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -115,6 +116,7 @@ async def async_setup_entry(
             KindleWifiPosSensor(coordinator, "position_z", "z", "mdi:axis-z-arrow"),
             KindleWifiPosSensor(coordinator, "position_deviation", "deviation_m", "mdi:map-marker-radius"),
             KindleWifiTrackingStatusSensor(coordinator),
+            KindleWifiPointModeSensor(coordinator),
         ]
     )
     async_add_entities(entities)
@@ -282,4 +284,45 @@ class KindleWifiTrackingStatusSensor(KindleEntity, SensorEntity):
             "calibrated": bool(pos.get("calibrated", False)),
             "points": pts if isinstance(pts, list) else [],
             "device_char": data.get("wifi_device_char") or {},
+        }
+
+
+class KindleWifiPointModeSensor(KindleEntity, SensorEntity):
+    """Displays the capture type (simple, rotation, upright) and router distance of the selected point."""
+
+    _attr_translation_key = "wifi_point_mode"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:compass-outline"
+
+    def __init__(self, coordinator: KindleCoordinator) -> None:
+        super().__init__(coordinator, "wifi_point_mode")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.get_selected_wifi_point() is not None
+
+    @property
+    def native_value(self) -> str | None:
+        pt = self.coordinator.get_selected_wifi_point()
+        if pt is None:
+            return None
+        return str(pt.get("mode") or "simple")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        pt = self.coordinator.get_selected_wifi_point()
+        if pt is None:
+            return {}
+        x = pt.get("x")
+        y = pt.get("y")
+        z = pt.get("z") if pt.get("z") is not None else 0.0
+        dist = None
+        if x is not None and y is not None:
+            dist = round(math.sqrt(float(x) ** 2 + float(y) ** 2 + float(z) ** 2), 2)
+        return {
+            "point_id": pt.get("id"),
+            "name": pt.get("name"),
+            "router_dist_m": dist,
+            "bursts": pt.get("bursts"),
+            "prototypes": pt.get("prototypes"),
         }

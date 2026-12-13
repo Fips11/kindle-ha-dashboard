@@ -400,10 +400,10 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _load_wifi_point_draft(self, pt: dict[str, Any]) -> None:
         self.wifi_point_draft = {
             "name": str(pt.get("name") or pt.get("id") or ""),
+            "is_router": bool(pt.get("is_router", False)),
             "x": pt.get("x"),
             "y": pt.get("y"),
             "z": pt.get("z"),
-            "distance_m": pt.get("distance_m"),
             "axis_lock": str(pt.get("axis_lock") or "none"),
         }
 
@@ -425,21 +425,34 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.wifi_point_draft.update(kwargs)
         self.async_update_listeners()
 
+    def set_wifi_point_role(self, role: str) -> None:
+        """Stage role (router origin vs. free/axis-bound point) for selected point."""
+        self.get_selected_wifi_point()
+        if not self.selected_wifi_point_id:
+            return
+        clean = str(role or "none").strip().lower()
+        if clean == "router":
+            self.wifi_point_draft.update(
+                {"is_router": True, "axis_lock": "none", "x": 0.0, "y": 0.0, "z": 0.0}
+            )
+        else:
+            self.wifi_point_draft.update({"is_router": False, "axis_lock": clean})
+        self.async_update_listeners()
+
     async def async_save_wifi_point_draft(self) -> dict[str, Any]:
         """Push staged Wi-Fi point edits to the Kindle and reload the 3D model."""
         pt = self.get_selected_wifi_point()
         if pt is None:
             raise HomeAssistantError("No Wi-Fi calibration point available to save")
         d = self.wifi_point_draft or {}
-        dist_val = d.get("distance_m")
         res = await self.async_update_wifi_point(
             point_id=str(pt["id"]),
             name=d.get("name"),
             x=d.get("x"),
             y=d.get("y"),
             z=d.get("z"),
-            distance_m=dist_val if (dist_val is not None and float(dist_val) > 0) else None,
             axis_lock=d.get("axis_lock"),
+            is_router=bool(d.get("is_router", False)),
         )
         updated = self.get_selected_wifi_point()
         if updated is not None:

@@ -15,7 +15,7 @@ from .entity import KindleEntity
 LOCK_MODE_OPTIONS = ["off", "control", "full"]
 UI_LANG_OPTIONS = ["en", "de"]
 WIFI_INTERVAL_OPTIONS = list(WIFI_INTERVAL_MAP.keys())
-WIFI_AXIS_OPTIONS = ["none", "+x", "-x", "+y", "-y"]
+WIFI_ROLE_OPTIONS = ["none", "router", "+x", "-x", "+y", "-y"]
 
 
 async def async_setup_entry(
@@ -34,7 +34,7 @@ async def async_setup_entry(
             KindleLanguageSelect(coordinator),
             KindleWifiIntervalSelect(coordinator),
             KindleWifiPointSelect(coordinator),
-            KindleWifiPointAxisSelect(coordinator),
+            KindleWifiPointRoleSelect(coordinator),
         ]
     )
 
@@ -246,16 +246,16 @@ class KindleWifiPointSelect(KindleEntity, SelectEntity):
             self.coordinator.select_wifi_point(pid)
 
 
-class KindleWifiPointAxisSelect(KindleEntity, SelectEntity):
-    """Select floor-plan axis binding (none, +x, -x, +y, -y) for selected Wi-Fi point."""
+class KindleWifiPointRoleSelect(KindleEntity, SelectEntity):
+    """Select role / floor-plan axis (none, router, +x, -x, +y, -y) for selected point."""
 
-    _attr_translation_key = "wifi_point_axis"
+    _attr_translation_key = "wifi_point_role"
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_options = WIFI_AXIS_OPTIONS
+    _attr_options = WIFI_ROLE_OPTIONS
     _attr_icon = "mdi:axis-arrow"
 
     def __init__(self, coordinator: KindleCoordinator) -> None:
-        super().__init__(coordinator, "wifi_point_axis")
+        super().__init__(coordinator, "wifi_point_role")
 
     @property
     def available(self) -> bool:
@@ -266,8 +266,11 @@ class KindleWifiPointAxisSelect(KindleEntity, SelectEntity):
         pt = self.coordinator.get_selected_wifi_point()
         if pt is None:
             return "none"
-        val = str(self.coordinator.wifi_point_draft.get("axis_lock", pt.get("axis_lock", "none")) or "none")
-        return val if val in WIFI_AXIS_OPTIONS else "none"
+        d = self.coordinator.wifi_point_draft
+        if d.get("is_router", pt.get("is_router", False)):
+            return "router"
+        val = str(d.get("axis_lock", pt.get("axis_lock", "none")) or "none")
+        return val if val in WIFI_ROLE_OPTIONS else "none"
 
     async def async_select_option(self, option: str) -> None:
-        self.coordinator.set_wifi_point_draft(axis_lock=option)
+        self.coordinator.set_wifi_point_role(option)

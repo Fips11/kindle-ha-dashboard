@@ -129,7 +129,15 @@
       "position_y": { "name": "Position Y" },
       "position_z": { "name": "Position Z" },
       "position_deviation": { "name": "Positions-Abweichung" },
-      "wifi_tracking_status": { "name": "WLAN-3D-Ortung Status" }
+      "wifi_tracking_status": { "name": "WLAN-3D-Ortung Status" },
+      "wifi_point_mode": {
+        "name": "Punkt-Editor: Messart",
+        "state": {
+          "simple": "Einfach",
+          "rotation_90": "Rotation (4×90°)",
+          "rotation_90_upright": "Rotation + Aufrecht"
+        }
+      }
     },
     "binary_sensor": {
       "charging": { "name": "Lädt" },
@@ -162,12 +170,13 @@
         "name": "WLAN-Messintervall"
       },
       "wifi_point_select": {
-        "name": "WLAN-Messpunkt wählen"
+        "name": "Punkt-Editor 1: Messpunkt"
       },
-      "wifi_point_axis": {
-        "name": "WLAN-Messpunkt Achse",
+      "wifi_point_role": {
+        "name": "Punkt-Editor 3: Rolle",
         "state": {
-          "none": "Frei (keine Achse)",
+          "none": "Freier Punkt",
+          "router": "Router (0,0,0)",
           "+x": "+X-Achse (y = 0)",
           "-x": "-X-Achse (y = 0)",
           "+y": "+Y-Achse (x = 0)",
@@ -176,17 +185,16 @@
       }
     },
     "text": {
-      "wifi_point_name": { "name": "WLAN-Messpunkt Name" }
+      "wifi_point_name": { "name": "Punkt-Editor 2: Name" }
     },
     "number": {
       "frontlight_level": { "name": "Frontlight-Helligkeit" },
       "refresh_interval": { "name": "Aktualisierungsintervall" },
       "sleep_interval": { "name": "Schlaf-Intervall" },
       "lock_timeout": { "name": "Sperr-Timeout" },
-      "wifi_point_x": { "name": "WLAN-Messpunkt X" },
-      "wifi_point_y": { "name": "WLAN-Messpunkt Y" },
-      "wifi_point_z": { "name": "WLAN-Messpunkt Z" },
-      "wifi_point_distance": { "name": "WLAN-Messpunkt Distanz" }
+      "wifi_point_x": { "name": "Punkt-Editor 4: X" },
+      "wifi_point_y": { "name": "Punkt-Editor 5: Y" },
+      "wifi_point_z": { "name": "Punkt-Editor 6: Z" }
     },
     "switch": {
       "sleep_mode": { "name": "Schlaf-Modus" },
@@ -199,8 +207,8 @@
       "full_refresh": { "name": "Full E-Ink Refresh" },
       "lock_now": { "name": "Jetzt sperren" },
       "reboot": { "name": "Neustarten" },
-      "wifi_point_save": { "name": "WLAN-Messpunkt speichern" },
-      "wifi_point_delete": { "name": "WLAN-Messpunkt löschen" }
+      "wifi_point_save": { "name": "Punkt-Editor 7: Speichern" },
+      "wifi_point_delete": { "name": "Punkt-Editor 8: Löschen" }
     },
     "update": {
       "app_update": { "name": "Kindle-App" }

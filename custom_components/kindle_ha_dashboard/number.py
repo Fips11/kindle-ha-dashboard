@@ -28,7 +28,6 @@ async def async_setup_entry(
             KindleWifiPointNumber(coordinator, "wifi_point_x", "x", -50.0, 50.0, "mdi:axis-x-arrow"),
             KindleWifiPointNumber(coordinator, "wifi_point_y", "y", -50.0, 50.0, "mdi:axis-y-arrow"),
             KindleWifiPointNumber(coordinator, "wifi_point_z", "z", -20.0, 20.0, "mdi:axis-z-arrow"),
-            KindleWifiPointNumber(coordinator, "wifi_point_distance", "distance_m", 0.0, 50.0, "mdi:ruler"),
         ]
     )
 
@@ -204,7 +203,7 @@ class KindleWifiPointNumber(KindleEntity, NumberEntity):
             return None
         val = self.coordinator.wifi_point_draft.get(self._field, pt.get(self._field))
         if val is None:
-            return 0.0 if self._field == "distance_m" else None
+            return None
         try:
             return round(float(val), 2)
         except (TypeError, ValueError):
