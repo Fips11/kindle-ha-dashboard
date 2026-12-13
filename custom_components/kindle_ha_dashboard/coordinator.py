@@ -146,6 +146,7 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.device_id: str = str(entry.unique_id or "").strip().upper()
         self.desired_sleep_mode: bool = False
         self.desired_sleep_updated_ts: int = 0
+        self._pending_ha_wakeup: bool = False
         self.desired_sleep_dashboard: str = ""
         self.desired_sleep_interval_sec: int | None = None
         self.desired_sleep_settings_ts: int = 0
@@ -162,6 +163,7 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Record desired sleep mode in HA for immediate push or wakeup pull."""
         self.desired_sleep_mode = bool(enabled)
         self.desired_sleep_updated_ts = int(time.time())
+        self._pending_ha_wakeup = not bool(enabled)
         self.async_update_listeners()
 
     def set_desired_sleep_settings(
@@ -211,6 +213,13 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if raw.get(bool_key) is not None:
                 merged[bool_key] = bool(raw[bool_key])
 
+        if raw.get("dashboard_active") is False:
+            if not self.desired_sleep_mode and not self._pending_ha_wakeup:
+                self.desired_sleep_mode = True
+                self.desired_sleep_updated_ts = int(time.time())
+        elif raw.get("dashboard_active") is True:
+            self._pending_ha_wakeup = False
+
         for str_key in ("wifi_signal", "ip", "sw_version", "sleep_dashboard_path", "ha_sync_str"):
             if raw.get(str_key) is not None:
                 val_s = str(raw[str_key]).strip()
@@ -240,6 +249,8 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         now = dt_util.utcnow()
         self.last_seen = now
         data["last_seen"] = now
+        if data.get("dashboard_active"):
+            self._pending_ha_wakeup = False
         # If the Kindle came back online in Interactive mode (e.g. manual Power-button wakeup),
         # mirror that back to the Sleep Mode switch so HA stays in sync.
         if (
