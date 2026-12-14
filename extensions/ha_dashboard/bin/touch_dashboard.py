@@ -51,7 +51,8 @@ SLEEP_LOVELACE_CACHE = "/tmp/ha_dashboard_sleep_lovelace.json"
 SLEEP_STARTED_FILE = "/tmp/ha_dashboard_sleep_started.ts"
 EXIT_SWITCH_TO_INTERACTIVE = 10
 TELEMETRY_EVENT = "kindle_ha_dashboard_telemetry"
-SW_VERSION = "1.10.0"
+COVER_EVENT = "kindle_ha_dashboard_cover"
+SW_VERSION = "1.10.1"
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
@@ -731,6 +732,51 @@ class TouchDashboardApp:
         except Exception as exc:
             self.logger.warning("Failed pushing sleep telemetry to HA: %s", exc)
             return False
+
+    def _push_cover_event_to_ha(self, cover_open: bool) -> bool:
+        """Push an immediate cover open/close event to HA."""
+        base_url = str(self.cfg.get("HA_URL") or "").strip()
+        token = str(self.cfg.get("HA_TOKEN") or "").strip()
+        if not base_url or not token or not self._device_id:
+            return False
+        payload: Dict[str, Any] = {
+            "device_id": self._device_id,
+            "cover_open": bool(cover_open),
+            "state": "open" if cover_open else "closed",
+            "ts": int(time.time()),
+        }
+        try:
+            ha_client.fire_event(base_url, token, COVER_EVENT, payload, timeout=5.0)
+            self.logger.info("Pushed cover event to HA (cover_open=%s)", payload["cover_open"])
+            return True
+        except Exception as exc:
+            self.logger.warning("Failed pushing cover event to HA: %s", exc)
+            return False
+
+    def _start_cover_watcher(self) -> None:
+        """Start a lightweight background watcher for PW2 hall sensor changes."""
+        initial = common.read_cover_open()
+        if initial is None:
+            return
+
+        def _watch() -> None:
+            last_state = initial
+            while self.running:
+                time.sleep(0.5)
+                if not self.running:
+                    break
+                cur = common.read_cover_open()
+                if cur is not None and cur != last_state:
+                    last_state = cur
+                    try:
+                        with self._status_lock:
+                            self._status_snapshot["cover_open"] = bool(cur)
+                    except Exception:
+                        pass
+                    self._push_cover_event_to_ha(cur)
+
+        t = threading.Thread(target=_watch, name="cover-watcher", daemon=True)
+        t.start()
 
     def render_sleep_display(self, out_path: str = SLEEP_OUT_PNG, check_ha_wakeup: bool = True) -> int:
         """Fetch and render the 2nd (Sleep Display) dashboard full-screen without controls.
@@ -1736,6 +1782,7 @@ class TouchDashboardApp:
 
         first_seq: Optional[List[int]] = None
         err_msg = ""
+        self._start_cover_watcher()
         fd = open(self.touch_device, "rb")
         try:
             os.set_blocking(fd.fileno(), False)
@@ -2052,6 +2099,7 @@ class TouchDashboardApp:
                 self.logger.warning("mDNS announcer start failed: %s", exc)
                 self._mdns = None
 
+        self._start_cover_watcher()
         fd = open(self.touch_device, "rb")
         try:
             os.set_blocking(fd.fileno(), False)

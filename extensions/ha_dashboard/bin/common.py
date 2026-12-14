@@ -738,9 +738,8 @@ def read_battery_info() -> Dict[str, Optional[Any]]:
     return {"pct": pct, "mv": mv, "ma": ma, "mah": mah, "temp_c": temp_c, "cycles": cycles}
 
 
-def read_pw2_system_sensors() -> Dict[str, Optional[Any]]:
-    """Read PW2 cover hall sensor, /mnt/us free MB, RAM usage %, and uptime seconds."""
-    cover_open: Optional[bool] = None
+def read_cover_open() -> Optional[bool]:
+    """Read PW2 magnetic cover hall sensor (True=open, False=closed, None=unavailable)."""
     for hall_p in (
         "/sys/devices/system/wario_hall/wario_hall0/hall_detect",
         "/sys/devices/platform/wario_hall/hall_detect",
@@ -750,10 +749,15 @@ def read_pw2_system_sensors() -> Dict[str, Optional[Any]]:
                 with open(hall_p, "r", encoding="ascii", errors="ignore") as fh:
                     hv = fh.read().strip()
                 if hv in ("0", "1"):
-                    cover_open = hv == "0"
-                    break
+                    return hv == "0"
         except Exception:
             pass
+    return None
+
+
+def read_pw2_system_sensors() -> Dict[str, Optional[Any]]:
+    """Read PW2 cover hall sensor, /mnt/us free MB, RAM usage %, and uptime seconds."""
+    cover_open = read_cover_open()
 
     storage_free_mb: Optional[int] = None
     try:

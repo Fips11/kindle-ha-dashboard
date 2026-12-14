@@ -247,6 +247,28 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         merged["last_seen"] = now
         self.async_set_updated_data(merged)
 
+    @callback
+    def async_handle_cover_event(self, event: Event) -> None:
+        """Accept immediate cover open/close events pushed by the Kindle."""
+        raw = event.data
+        if not isinstance(raw, dict):
+            return
+        ev_dev_id = str(raw.get("device_id") or "").strip().upper()
+        if not ev_dev_id or (self.device_id and ev_dev_id != self.device_id):
+            return
+        if not self.device_id:
+            self.device_id = ev_dev_id
+        if raw.get("cover_open") is None:
+            return
+
+        merged = dict(self.data or {})
+        merged["device_id"] = ev_dev_id
+        merged["cover_open"] = bool(raw["cover_open"])
+        now = dt_util.utcnow()
+        self.last_seen = now
+        merged["last_seen"] = now
+        self.async_set_updated_data(merged)
+
     async def _async_update_data(self) -> dict[str, Any]:
         try:
             data = await async_fetch_kindle_status(self.hass, self.host, self.port)
