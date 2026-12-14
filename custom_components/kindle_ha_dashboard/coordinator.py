@@ -250,45 +250,6 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.async_set_updated_data(merged)
 
     @callback
-    def async_register_gesture_listener(
-        self, listener: Callable[[str, dict[str, Any]], None]
-    ) -> Callable[[], None]:
-        """Register a listener notified on Kindle gesture/slider events."""
-        self._gesture_listeners.append(listener)
-
-        def _unsub() -> None:
-            if listener in self._gesture_listeners:
-                self._gesture_listeners.remove(listener)
-
-        return _unsub
-
-    @callback
-    def async_handle_gesture_event(self, event: Event) -> None:
-        """Accept immediate gesture or slider events pushed by the Kindle."""
-        raw = event.data
-        if not isinstance(raw, dict):
-            return
-        ev_dev_id = str(raw.get("device_id") or "").strip().upper()
-        if not ev_dev_id or (self.device_id and ev_dev_id != self.device_id):
-            return
-        if not self.device_id:
-            self.device_id = ev_dev_id
-
-        kind = "slider" if str(raw.get("kind") or "").lower() == "slider" else "gesture"
-        attrs: dict[str, Any] = {
-            "gesture_id": str(raw.get("gesture_id") or ""),
-            "name": str(raw.get("name") or ""),
-        }
-        for key in ("score", "value", "delta", "entity_id", "event_name"):
-            if raw.get(key) is not None and raw.get(key) != "":
-                attrs[key] = raw.get(key)
-
-        now = dt_util.utcnow()
-        self.last_seen = now
-        for cb in list(self._gesture_listeners):
-            cb(kind, attrs)
-
-    @callback
     def async_handle_cover_event(self, event: Event) -> None:
         """Accept immediate cover open/close events pushed by the Kindle."""
         raw = event.data

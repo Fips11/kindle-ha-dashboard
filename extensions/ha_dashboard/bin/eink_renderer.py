@@ -36,9 +36,9 @@ def truncate_px(draw: ImageDraw.ImageDraw, text: Any, font: Any, max_px: float) 
     s = str(text)
     if draw.textlength(s, font=font) <= max_px:
         return s
-    while len(s) > 1 and draw.textlength(s + "…", font=font) > max_px:
+    while len(s) > 1 and draw.textlength(s + "â€¦", font=font) > max_px:
         s = s[:-1]
-    return (s + "…") if s else ""
+    return (s + "â€¦") if s else ""
 
 
 def format_num(val: float, unit: str = "") -> str:
@@ -225,6 +225,12 @@ class EinkDashboardRenderer:
 
     def _s(self, px: float) -> int:
         return max(1, int(round(px * self.scale)))
+
+    @staticmethod
+    def _save_png(img: Image.Image, out_path: str) -> None:
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", compress_level=1)
+        common.atomic_write_bytes(out_path, buf.getvalue())
 
     def render_view(
         self,
@@ -431,11 +437,8 @@ class EinkDashboardRenderer:
                 hit_boxes.append((bid, (bx, by0, bx1, by1), None))
                 bx = bx1 + gap_b
 
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        common.atomic_write_bytes(out_path, buf.getvalue())
+        self._save_png(img, out_path)
         return hit_boxes
-
     def render_gestures_screen(
         self,
         out_path: str,
@@ -560,9 +563,7 @@ class EinkDashboardRenderer:
             draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(30)), lbl_fit, font=self.f_ctrl, fill=0)
             hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
 
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        common.atomic_write_bytes(out_path, buf.getvalue())
+        self._save_png(img, out_path)
         return hit_boxes
 
     def render_gesture_enroll_screen(
@@ -627,9 +628,7 @@ class EinkDashboardRenderer:
             draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(32)), lbl_fit, font=self.f_small, fill=255 if bg == 0 else 0)
             hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
 
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        common.atomic_write_bytes(out_path, buf.getvalue())
+        self._save_png(img, out_path)
         return hit_boxes
 
     def _draw_tile(
@@ -1131,205 +1130,7 @@ class EinkDashboardRenderer:
             draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(30)), lbl_fit, font=self.f_ctrl, fill=0)
             hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
 
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        common.atomic_write_bytes(out_path, buf.getvalue())
-        return hit_boxes
-
-    def render_gestures_screen(
-        self,
-        out_path: str,
-        store: Dict[str, Any],
-        telemetry: Dict[str, Any],
-        last_action: str = "",
-    ) -> List[HitBox]:
-        """Render the Gestures & Sliders management screen."""
-        img = Image.new("L", (self.width, self.height), 255)
-        draw = ImageDraw.Draw(img)
-        hit_boxes: List[HitBox] = []
-
-        batt_word = i18n.t(self.lang, "battery_short")
-        fl_max = telemetry.get("fl_max", 24)
-        bw1 = self._s(1)
-        bw2 = self._s(2)
-        margin_outer = self._sx(16)
-        margin_c = self._sx(20)
-
-        # Header
-        hdr_h = self._sy(72)
-        pad_x = self._sx(18)
-        draw.rectangle([0, 0, self.width, hdr_h], fill=0)
-        draw.text((pad_x, self._sy(12)), truncate_px(draw, i18n.t(self.lang, "gestures_title"), self.f_h1, self._sx(440)), font=self.f_h1, fill=255)
-        draw.text(
-            (pad_x, self._sy(44)),
-            f"{batt_word} {telemetry.get('batt', '?')} · FL {telemetry.get('fl', '?')}/{fl_max}",
-            font=self.f_meta,
-            fill=215,
-        )
-        now_hm = time.strftime("%H:%M")
-        cw = draw.textlength(now_hm, font=self.f_clock)
-        draw.text((self.width - pad_x - cw, self._sy(16)), now_hm, font=self.f_clock, fill=255)
-
-        items: List[Tuple[str, Dict[str, Any]]] = []
-        for tpl in store.get("templates") or []:
-            items.append(("template", tpl))
-        for sl in store.get("sliders") or []:
-            items.append(("slider", sl))
-
-        y = self._sy(88)
-        row_h = self._sy(96)
-        row_gap = self._sy(10)
-        on_txt = i18n.t(self.lang, "badge_on")
-        off_txt = i18n.t(self.lang, "badge_off")
-
-        if not items:
-            empty_lbl = i18n.t(self.lang, "gestures_empty")
-            ew = draw.textlength(empty_lbl, font=self.f_ctrl)
-            draw.text(((self.width - ew) / 2, self._sy(320)), empty_lbl, font=self.f_ctrl, fill=90)
-        else:
-            for item_type, item in items[:7]:
-                gid = str(item.get("id") or "")
-                name = str(item.get("name") or gid)
-                enabled = bool(item.get("enabled", True))
-                ry0, ry1 = y, y + row_h
-                draw.rectangle([margin_outer, ry0, self.width - margin_outer, ry1], fill=255 if enabled else 246, outline=0, width=bw2)
-
-                if item_type == "template":
-                    scnt = len(item.get("samples") or [])
-                    sub_state = i18n.t(self.lang, "gestures_samples", n=scnt) if scnt > 0 else i18n.t(self.lang, "gestures_untrained")
-                    sub_lbl = f"{i18n.t(self.lang, 'gestures_kind_gesture')} · {sub_state} · {item.get('action') or 'ha_event'}"
-                else:
-                    sub_lbl = f"{i18n.t(self.lang, 'gestures_kind_slider')} · {item.get('kind') or 'circle'} -> {item.get('target') or 'ha_entity'}"
-
-                btn_w = self._sx(94)
-                btn_gap = self._sx(8)
-                del_x1 = self.width - margin_outer - self._sx(10)
-                del_x0 = del_x1 - btn_w
-                tog_x1 = del_x0 - btn_gap
-                tog_x0 = tog_x1 - btn_w
-                right_limit = tog_x0 - self._sx(10)
-
-                if item_type == "template":
-                    trn_x1 = tog_x0 - btn_gap
-                    trn_x0 = trn_x1 - btn_w
-                    right_limit = trn_x0 - self._sx(10)
-                    by_t0, by_t1 = ry0 + self._sy(16), ry1 - self._sy(16)
-                    draw.rectangle([trn_x0, by_t0, trn_x1, by_t1], fill=242, outline=0, width=bw1)
-                    tlbl = truncate_px(draw, i18n.t(self.lang, "gestures_btn_train"), self.f_small, btn_w - self._sx(8))
-                    tw = draw.textlength(tlbl, font=self.f_small)
-                    draw.text((trn_x0 + (btn_w - tw) / 2, ry0 + self._sy(38)), tlbl, font=self.f_small, fill=0)
-                    hit_boxes.append(("gesture_train", (trn_x0, by_t0, trn_x1, by_t1), gid))
-
-                by_b0, by_b1 = ry0 + self._sy(16), ry1 - self._sy(16)
-                draw.rectangle([tog_x0, by_b0, tog_x1, by_b1], fill=0 if enabled else 255, outline=0, width=bw1)
-                tgl_lbl = on_txt if enabled else off_txt
-                tgw = draw.textlength(tgl_lbl, font=self.f_small)
-                draw.text((tog_x0 + (btn_w - tgw) / 2, ry0 + self._sy(38)), tgl_lbl, font=self.f_small, fill=255 if enabled else 0)
-                hit_boxes.append(("gesture_toggle", (tog_x0, by_b0, tog_x1, by_b1), gid))
-
-                draw.rectangle([del_x0, by_b0, del_x1, by_b1], fill=235, outline=0, width=bw1)
-                dlbl = truncate_px(draw, i18n.t(self.lang, "gestures_btn_del"), self.f_small, btn_w - self._sx(8))
-                dw_t = draw.textlength(dlbl, font=self.f_small)
-                draw.text((del_x0 + (btn_w - dw_t) / 2, ry0 + self._sy(38)), dlbl, font=self.f_small, fill=0)
-                hit_boxes.append(("gesture_delete", (del_x0, by_b0, del_x1, by_b1), gid))
-
-                txt_max = max(self._sx(80), right_limit - (margin_outer + self._sx(14)))
-                draw.text((margin_outer + self._sx(12), ry0 + self._sy(16)), truncate_px(draw, name, self.f_sec, txt_max), font=self.f_sec, fill=0)
-                draw.text((margin_outer + self._sx(12), ry0 + self._sy(52)), truncate_px(draw, sub_lbl, self.f_small, txt_max), font=self.f_small, fill=70)
-                y += row_h + row_gap
-
-        toast_line_y = self._sy(892)
-        toast_txt_y = self._sy(897)
-        draw.line([(margin_outer, toast_line_y), (self.width - margin_outer, toast_line_y)], fill=130, width=1)
-        draw.text((margin_c, toast_txt_y), truncate_px(draw, last_action, self.f_small, self.width - 2 * margin_c), font=self.f_small, fill=40)
-
-        by0, by1 = self._sy(924), self._sy(1008)
-        gap_b = self._sx(10)
-        half_w = (self.width - 2 * margin_outer - gap_b) // 2
-        for idx_b, (bid, blbl, bg) in enumerate(
-            [
-                ("gesture_add_new", i18n.t(self.lang, "gestures_add_new"), 255),
-                ("gesture_back_options", i18n.t(self.lang, "btn_back"), 232),
-            ]
-        ):
-            bx0 = margin_outer + idx_b * (half_w + gap_b)
-            bx1 = self.width - margin_outer if idx_b == 1 else bx0 + half_w
-            draw.rectangle([bx0, by0, bx1, by1], fill=bg, outline=0, width=bw2)
-            lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(16))
-            lw = draw.textlength(lbl_fit, font=self.f_ctrl)
-            draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(30)), lbl_fit, font=self.f_ctrl, fill=0)
-            hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
-
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        common.atomic_write_bytes(out_path, buf.getvalue())
-        return hit_boxes
-
-    def render_gesture_enroll_screen(
-        self,
-        out_path: str,
-        name: str,
-        samples_done: int,
-        current_pts: Sequence[Tuple[float, float, int]],
-        telemetry: Dict[str, Any],
-        last_action: str = "",
-    ) -> List[HitBox]:
-        """Render the 2-3x gesture training canvas with stroke preview."""
-        img = Image.new("L", (self.width, self.height), 255)
-        draw = ImageDraw.Draw(img)
-        hit_boxes: List[HitBox] = []
-
-        bw2 = self._s(2)
-        margin_outer = self._sx(16)
-        margin_c = self._sx(20)
-        hdr_h = self._sy(72)
-        pad_x = self._sx(18)
-        draw.rectangle([0, 0, self.width, hdr_h], fill=0)
-        title_s = i18n.t(self.lang, "gesture_enroll_title", name=name)
-        draw.text((pad_x, self._sy(18)), truncate_px(draw, title_s, self.f_h1, self.width - 2 * pad_x), font=self.f_h1, fill=255)
-
-        strokes_cnt = len({int(p[2]) for p in current_pts}) if current_pts else 0
-        hint = i18n.t(self.lang, "gesture_enroll_hint", cur=min(3, samples_done + 1), strokes=strokes_cnt)
-        draw.text((margin_c, self._sy(92)), truncate_px(draw, hint, self.f_ctrl, self.width - 2 * margin_c), font=self.f_ctrl, fill=20)
-
-        # Drawing canvas box
-        cx0, cy0, cx1, cy1 = self._sx(36), self._sy(148), self.width - self._sx(36), self._sy(860)
-        draw.rectangle([cx0, cy0, cx1, cy1], fill=252, outline=0, width=bw2)
-        for i in range(1, len(current_pts)):
-            if int(current_pts[i][2]) == int(current_pts[i - 1][2]):
-                draw.line(
-                    [(current_pts[i - 1][0], current_pts[i - 1][1]), (current_pts[i][0], current_pts[i][1])],
-                    fill=0,
-                    width=max(3, self._s(4)),
-                )
-
-        toast_line_y = self._sy(892)
-        toast_txt_y = self._sy(897)
-        draw.line([(margin_outer, toast_line_y), (self.width - margin_outer, toast_line_y)], fill=130, width=1)
-        draw.text((margin_c, toast_txt_y), truncate_px(draw, last_action, self.f_small, self.width - 2 * margin_c), font=self.f_small, fill=40)
-
-        total_ready = samples_done + (1 if len(current_pts) >= 2 else 0)
-        by0, by1 = self._sy(924), self._sy(1008)
-        gap_b = self._sx(8)
-        btn_w = (self.width - 2 * margin_outer - 3 * gap_b) // 4
-        btns = [
-            ("enroll_clear", i18n.t(self.lang, "gesture_enroll_btn_clear"), 255),
-            ("enroll_accept", i18n.t(self.lang, "gesture_enroll_btn_next"), 246),
-            ("enroll_save", i18n.t(self.lang, "gesture_enroll_btn_save", n=total_ready), 0 if total_ready >= 2 else 235),
-            ("enroll_cancel", i18n.t(self.lang, "gesture_enroll_btn_cancel"), 232),
-        ]
-        for idx_b, (bid, blbl, bg) in enumerate(btns):
-            bx0 = margin_outer + idx_b * (btn_w + gap_b)
-            bx1 = self.width - margin_outer if idx_b == 3 else bx0 + btn_w
-            draw.rectangle([bx0, by0, bx1, by1], fill=bg, outline=0, width=bw2)
-            lbl_fit = truncate_px(draw, blbl, self.f_small, (bx1 - bx0) - self._sx(10))
-            lw = draw.textlength(lbl_fit, font=self.f_small)
-            draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(32)), lbl_fit, font=self.f_small, fill=255 if bg == 0 else 0)
-            hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
-
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        common.atomic_write_bytes(out_path, buf.getvalue())
+        self._save_png(img, out_path)
         return hit_boxes
 
     def render_menu_screen(
@@ -1552,203 +1353,5 @@ class EinkDashboardRenderer:
             draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(30)), lbl_fit, font=self.f_ctrl, fill=0)
             hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
 
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        common.atomic_write_bytes(out_path, buf.getvalue())
-        return hit_boxes
-
-    def render_gestures_screen(
-        self,
-        out_path: str,
-        store: Dict[str, Any],
-        telemetry: Dict[str, Any],
-        last_action: str = "",
-    ) -> List[HitBox]:
-        """Render the Gestures & Sliders management screen."""
-        img = Image.new("L", (self.width, self.height), 255)
-        draw = ImageDraw.Draw(img)
-        hit_boxes: List[HitBox] = []
-
-        batt_word = i18n.t(self.lang, "battery_short")
-        fl_max = telemetry.get("fl_max", 24)
-        bw1 = self._s(1)
-        bw2 = self._s(2)
-        margin_outer = self._sx(16)
-        margin_c = self._sx(20)
-
-        # Header
-        hdr_h = self._sy(72)
-        pad_x = self._sx(18)
-        draw.rectangle([0, 0, self.width, hdr_h], fill=0)
-        draw.text((pad_x, self._sy(12)), truncate_px(draw, i18n.t(self.lang, "gestures_title"), self.f_h1, self._sx(440)), font=self.f_h1, fill=255)
-        draw.text(
-            (pad_x, self._sy(44)),
-            f"{batt_word} {telemetry.get('batt', '?')} · FL {telemetry.get('fl', '?')}/{fl_max}",
-            font=self.f_meta,
-            fill=215,
-        )
-        now_hm = time.strftime("%H:%M")
-        cw = draw.textlength(now_hm, font=self.f_clock)
-        draw.text((self.width - pad_x - cw, self._sy(16)), now_hm, font=self.f_clock, fill=255)
-
-        items: List[Tuple[str, Dict[str, Any]]] = []
-        for tpl in store.get("templates") or []:
-            items.append(("template", tpl))
-        for sl in store.get("sliders") or []:
-            items.append(("slider", sl))
-
-        y = self._sy(88)
-        row_h = self._sy(96)
-        row_gap = self._sy(10)
-        on_txt = i18n.t(self.lang, "badge_on")
-        off_txt = i18n.t(self.lang, "badge_off")
-
-        if not items:
-            empty_lbl = i18n.t(self.lang, "gestures_empty")
-            ew = draw.textlength(empty_lbl, font=self.f_ctrl)
-            draw.text(((self.width - ew) / 2, self._sy(320)), empty_lbl, font=self.f_ctrl, fill=90)
-        else:
-            for item_type, item in items[:7]:
-                gid = str(item.get("id") or "")
-                name = str(item.get("name") or gid)
-                enabled = bool(item.get("enabled", True))
-                ry0, ry1 = y, y + row_h
-                draw.rectangle([margin_outer, ry0, self.width - margin_outer, ry1], fill=255 if enabled else 246, outline=0, width=bw2)
-
-                if item_type == "template":
-                    scnt = len(item.get("samples") or [])
-                    sub_state = i18n.t(self.lang, "gestures_samples", n=scnt) if scnt > 0 else i18n.t(self.lang, "gestures_untrained")
-                    sub_lbl = f"{i18n.t(self.lang, 'gestures_kind_gesture')} · {sub_state} · {item.get('action') or 'ha_event'}"
-                else:
-                    sub_lbl = f"{i18n.t(self.lang, 'gestures_kind_slider')} · {item.get('kind') or 'circle'} -> {item.get('target') or 'ha_entity'}"
-
-                btn_w = self._sx(94)
-                btn_gap = self._sx(8)
-                del_x1 = self.width - margin_outer - self._sx(10)
-                del_x0 = del_x1 - btn_w
-                tog_x1 = del_x0 - btn_gap
-                tog_x0 = tog_x1 - btn_w
-                right_limit = tog_x0 - self._sx(10)
-
-                if item_type == "template":
-                    trn_x1 = tog_x0 - btn_gap
-                    trn_x0 = trn_x1 - btn_w
-                    right_limit = trn_x0 - self._sx(10)
-                    by_t0, by_t1 = ry0 + self._sy(16), ry1 - self._sy(16)
-                    draw.rectangle([trn_x0, by_t0, trn_x1, by_t1], fill=242, outline=0, width=bw1)
-                    tlbl = truncate_px(draw, i18n.t(self.lang, "gestures_btn_train"), self.f_small, btn_w - self._sx(8))
-                    tw = draw.textlength(tlbl, font=self.f_small)
-                    draw.text((trn_x0 + (btn_w - tw) / 2, ry0 + self._sy(38)), tlbl, font=self.f_small, fill=0)
-                    hit_boxes.append(("gesture_train", (trn_x0, by_t0, trn_x1, by_t1), gid))
-
-                by_b0, by_b1 = ry0 + self._sy(16), ry1 - self._sy(16)
-                draw.rectangle([tog_x0, by_b0, tog_x1, by_b1], fill=0 if enabled else 255, outline=0, width=bw1)
-                tgl_lbl = on_txt if enabled else off_txt
-                tgw = draw.textlength(tgl_lbl, font=self.f_small)
-                draw.text((tog_x0 + (btn_w - tgw) / 2, ry0 + self._sy(38)), tgl_lbl, font=self.f_small, fill=255 if enabled else 0)
-                hit_boxes.append(("gesture_toggle", (tog_x0, by_b0, tog_x1, by_b1), gid))
-
-                draw.rectangle([del_x0, by_b0, del_x1, by_b1], fill=235, outline=0, width=bw1)
-                dlbl = truncate_px(draw, i18n.t(self.lang, "gestures_btn_del"), self.f_small, btn_w - self._sx(8))
-                dw_t = draw.textlength(dlbl, font=self.f_small)
-                draw.text((del_x0 + (btn_w - dw_t) / 2, ry0 + self._sy(38)), dlbl, font=self.f_small, fill=0)
-                hit_boxes.append(("gesture_delete", (del_x0, by_b0, del_x1, by_b1), gid))
-
-                txt_max = max(self._sx(80), right_limit - (margin_outer + self._sx(14)))
-                draw.text((margin_outer + self._sx(12), ry0 + self._sy(16)), truncate_px(draw, name, self.f_sec, txt_max), font=self.f_sec, fill=0)
-                draw.text((margin_outer + self._sx(12), ry0 + self._sy(52)), truncate_px(draw, sub_lbl, self.f_small, txt_max), font=self.f_small, fill=70)
-                y += row_h + row_gap
-
-        toast_line_y = self._sy(892)
-        toast_txt_y = self._sy(897)
-        draw.line([(margin_outer, toast_line_y), (self.width - margin_outer, toast_line_y)], fill=130, width=1)
-        draw.text((margin_c, toast_txt_y), truncate_px(draw, last_action, self.f_small, self.width - 2 * margin_c), font=self.f_small, fill=40)
-
-        by0, by1 = self._sy(924), self._sy(1008)
-        gap_b = self._sx(10)
-        half_w = (self.width - 2 * margin_outer - gap_b) // 2
-        for idx_b, (bid, blbl, bg) in enumerate(
-            [
-                ("gesture_add_new", i18n.t(self.lang, "gestures_add_new"), 255),
-                ("gesture_back_options", i18n.t(self.lang, "btn_back"), 232),
-            ]
-        ):
-            bx0 = margin_outer + idx_b * (half_w + gap_b)
-            bx1 = self.width - margin_outer if idx_b == 1 else bx0 + half_w
-            draw.rectangle([bx0, by0, bx1, by1], fill=bg, outline=0, width=bw2)
-            lbl_fit = truncate_px(draw, blbl, self.f_ctrl, (bx1 - bx0) - self._sx(16))
-            lw = draw.textlength(lbl_fit, font=self.f_ctrl)
-            draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(30)), lbl_fit, font=self.f_ctrl, fill=0)
-            hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
-
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        common.atomic_write_bytes(out_path, buf.getvalue())
-        return hit_boxes
-
-    def render_gesture_enroll_screen(
-        self,
-        out_path: str,
-        name: str,
-        samples_done: int,
-        current_pts: Sequence[Tuple[float, float, int]],
-        telemetry: Dict[str, Any],
-        last_action: str = "",
-    ) -> List[HitBox]:
-        """Render the 2-3x gesture training canvas with stroke preview."""
-        img = Image.new("L", (self.width, self.height), 255)
-        draw = ImageDraw.Draw(img)
-        hit_boxes: List[HitBox] = []
-
-        bw2 = self._s(2)
-        margin_outer = self._sx(16)
-        margin_c = self._sx(20)
-        hdr_h = self._sy(72)
-        pad_x = self._sx(18)
-        draw.rectangle([0, 0, self.width, hdr_h], fill=0)
-        title_s = i18n.t(self.lang, "gesture_enroll_title", name=name)
-        draw.text((pad_x, self._sy(18)), truncate_px(draw, title_s, self.f_h1, self.width - 2 * pad_x), font=self.f_h1, fill=255)
-
-        strokes_cnt = len({int(p[2]) for p in current_pts}) if current_pts else 0
-        hint = i18n.t(self.lang, "gesture_enroll_hint", cur=min(3, samples_done + 1), strokes=strokes_cnt)
-        draw.text((margin_c, self._sy(92)), truncate_px(draw, hint, self.f_ctrl, self.width - 2 * margin_c), font=self.f_ctrl, fill=20)
-
-        # Drawing canvas box
-        cx0, cy0, cx1, cy1 = self._sx(36), self._sy(148), self.width - self._sx(36), self._sy(860)
-        draw.rectangle([cx0, cy0, cx1, cy1], fill=252, outline=0, width=bw2)
-        for i in range(1, len(current_pts)):
-            if int(current_pts[i][2]) == int(current_pts[i - 1][2]):
-                draw.line(
-                    [(current_pts[i - 1][0], current_pts[i - 1][1]), (current_pts[i][0], current_pts[i][1])],
-                    fill=0,
-                    width=max(3, self._s(4)),
-                )
-
-        toast_line_y = self._sy(892)
-        toast_txt_y = self._sy(897)
-        draw.line([(margin_outer, toast_line_y), (self.width - margin_outer, toast_line_y)], fill=130, width=1)
-        draw.text((margin_c, toast_txt_y), truncate_px(draw, last_action, self.f_small, self.width - 2 * margin_c), font=self.f_small, fill=40)
-
-        total_ready = samples_done + (1 if len(current_pts) >= 2 else 0)
-        by0, by1 = self._sy(924), self._sy(1008)
-        gap_b = self._sx(8)
-        btn_w = (self.width - 2 * margin_outer - 3 * gap_b) // 4
-        btns = [
-            ("enroll_clear", i18n.t(self.lang, "gesture_enroll_btn_clear"), 255),
-            ("enroll_accept", i18n.t(self.lang, "gesture_enroll_btn_next"), 246),
-            ("enroll_save", i18n.t(self.lang, "gesture_enroll_btn_save", n=total_ready), 0 if total_ready >= 2 else 235),
-            ("enroll_cancel", i18n.t(self.lang, "gesture_enroll_btn_cancel"), 232),
-        ]
-        for idx_b, (bid, blbl, bg) in enumerate(btns):
-            bx0 = margin_outer + idx_b * (btn_w + gap_b)
-            bx1 = self.width - margin_outer if idx_b == 3 else bx0 + btn_w
-            draw.rectangle([bx0, by0, bx1, by1], fill=bg, outline=0, width=bw2)
-            lbl_fit = truncate_px(draw, blbl, self.f_small, (bx1 - bx0) - self._sx(10))
-            lw = draw.textlength(lbl_fit, font=self.f_small)
-            draw.text((bx0 + (bx1 - bx0 - lw) / 2, by0 + self._sy(32)), lbl_fit, font=self.f_small, fill=255 if bg == 0 else 0)
-            hit_boxes.append((bid, (bx0, by0, bx1, by1), None))
-
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        common.atomic_write_bytes(out_path, buf.getvalue())
+        self._save_png(img, out_path)
         return hit_boxes

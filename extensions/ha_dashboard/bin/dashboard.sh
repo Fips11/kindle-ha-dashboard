@@ -251,11 +251,40 @@ is_sleep_running() {
     pid_alive "$SLEEP_PID_FILE" "dashboard.sh"
 }
 
+sleep_wifi_off() {
+    lipc-set-prop -i com.lab126.wifid enable 0 >/dev/null 2>&1 || true
+    _w=0
+    while [ "$_w" -lt 4 ]; do
+        _en="$(lipc-get-prop com.lab126.wifid enable 2>/dev/null || echo 0)"
+        if [ "$_en" = "0" ] && ! ifconfig "${WLAN_IFACE:-wlan0}" 2>/dev/null | grep -q "inet addr:"; then
+            break
+        fi
+        sleep 1
+        _w=$((_w + 1))
+    done
+    sleep 2
+}
+
+sleep_wifi_on() {
+    _en="$(lipc-get-prop com.lab126.wifid enable 2>/dev/null || echo 1)"
+    if [ "$_en" != "1" ]; then
+        lipc-set-prop -i com.lab126.wifid enable 1 >/dev/null 2>&1 || true
+    fi
+}
+
 wait_for_wifi() {
     _ifc="${WLAN_IFACE:-wlan0}"
     _url="${HA_URL:-}"
     _w=0
     while [ "$_w" -lt 25 ]; do
+        if [ "$_w" -eq 10 ]; then
+            lipc-set-prop -i com.lab126.wifid enable 1 >/dev/null 2>&1 || true
+        elif [ "$_w" -eq 18 ] && ! ifconfig "$_ifc" 2>/dev/null | grep -q "inet addr:"; then
+            log_msg "WARN" "Wi-Fi still down after 18s -> restarting wifid"
+            initctl restart wifid >/dev/null 2>&1 || true
+            lipc-set-prop -i com.lab126.wifid enable 1 >/dev/null 2>&1 || true
+        fi
+
         if ifconfig "$_ifc" 2>/dev/null | grep -q "inet addr:"; then
             _cm="$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null || echo CONNECTED)"
             if [ "$_cm" = "CONNECTED" ] || [ -z "$_cm" ]; then
@@ -490,6 +519,8 @@ do_sleep_loop() {
     log_msg "INFO" "Sleep Display loop started (PID=$$, dashboard=${SLEEP_DASHBOARD_PATH:-$HA_DASHBOARD_PATH}, interval=${SLEEP_INTERVAL_SEC:-300}s, grace=${SLEEP_GRACE_SEC:-20}s, mode=${SLEEP_MODE}, rtc=${_rtc_dev:-none})"
 
     while true; do
+
+        sleep_wifi_on
         lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
         lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
         lipc-set-prop -i com.lab126.powerd deferSuspend 60000 >/dev/null 2>&1 || true
@@ -532,8 +563,10 @@ do_sleep_loop() {
 
         _deadline=$(( $(date +%s) + _interval ))
         if [ "${SLEEP_MODE:-rtcwake}" = "rtcwake" ] && [ -x /usr/sbin/rtcwake ] && [ -n "$_rtc_dev" ]; then
+            sleep_wifi_off
             deep_sleep_until "$_deadline" "$_rtc_dev"
             _src=$?
+            sleep_wifi_on
         else
             light_sleep_until "$_deadline"
             _src=$?

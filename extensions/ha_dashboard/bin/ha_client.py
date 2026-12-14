@@ -252,6 +252,26 @@ def fetch_states(base_url: str, token: str, timeout: float = 5.0) -> Dict[str, D
     return {item["entity_id"]: item for item in items if "entity_id" in item}
 
 
+def fetch_entity_state(
+    base_url: str,
+    token: str,
+    entity_id: str,
+    timeout: float = 5.0,
+) -> Optional[Dict[str, Any]]:
+    """Fetch state dict for a single Home Assistant entity, or None if not found."""
+    clean_eid = str(entity_id or "").strip()
+    if not clean_eid:
+        return None
+    quoted = urllib.parse.quote(clean_eid, safe="")
+    url = f"{base_url.rstrip('/')}/api/states/{quoted}"
+    resp = _SESSION.get(url, headers=_auth_headers(token), timeout=timeout)
+    if resp.status_code == 404:
+        return None
+    resp.raise_for_status()
+    data = resp.json()
+    return data if isinstance(data, dict) else None
+
+
 def _parse_iso_epoch(ts_str: Optional[str]) -> Optional[float]:
     """Parse Home Assistant ISO-8601 timestamp into UTC epoch seconds (Python 3.9 safe)."""
     if not ts_str:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ipaddress
+import glob
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -16,6 +17,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import urllib.parse
 
 from PIL import ImageFont
+import secret_store
+
+SECRET_CONFIG_KEYS = frozenset({"HA_TOKEN", "API_TOKEN"})
 
 EXT_DIR = "/mnt/us/extensions/ha_dashboard"
 CFG_FILE = os.path.join(EXT_DIR, "config.sh")
@@ -130,6 +134,20 @@ def parse_config(
         logging.getLogger("ha_dashboard.common").warning(
             "Failed to read configuration '%s': %s", cfg_path, exc
         )
+
+    for secret_key in SECRET_CONFIG_KEYS:
+        raw_secret = cfg.get(secret_key, "")
+        if raw_secret and secret_store.is_encrypted(raw_secret):
+            try:
+                cfg[secret_key] = secret_store.decrypt_token(raw_secret)
+            except secret_store.SecretDecryptError as exc:
+                logging.getLogger("ha_dashboard.common").error(
+                    "Cannot decrypt %s from '%s': %s (re-push token from Home Assistant)",
+                    secret_key,
+                    cfg_path,
+                    exc,
+                )
+                cfg[secret_key] = ""
 
     if not cfg.get("HA_URL") and cfg.get("HA_PROBE_URL"):
         cfg["HA_URL"] = cfg["HA_PROBE_URL"].rstrip("/")
@@ -295,12 +313,46 @@ def extract_host_from_url(url: str) -> str:
         return ""
 
 
+_HA_PROFILES_CACHE: Dict[
+    str,
+    Tuple[Tuple[Any, ...], Dict[str, Dict[str, str]]],
+] = {}
+
+
+def _file_stat_sig(path: str) -> Optional[Tuple[int, int, int]]:
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size, getattr(st, "st_ino", 0))
+    except OSError:
+        return None
+
+
 def load_ha_profiles(path: str = HA_PROFILES_FILE) -> Dict[str, Dict[str, str]]:
     """Load saved per-host Home Assistant profiles {host: {url, token, dashboard_path}}."""
-    if not path or not os.path.exists(path):
+    if not path:
         return {}
+    abs_path = os.path.abspath(path)
+    if not os.path.exists(abs_path):
+        _HA_PROFILES_CACHE.pop(abs_path, None)
+        return {}
+
+    file_sig = _file_stat_sig(abs_path)
+    cache_sig: Optional[Tuple[Any, ...]] = None
+    if file_sig is not None:
+        cache_sig = (
+            file_sig,
+            secret_store.USID_PATH,
+            _file_stat_sig(secret_store.USID_PATH),
+            secret_store.LOCAL_KEY_PATH,
+            _file_stat_sig(secret_store.LOCAL_KEY_PATH),
+        )
+        cached = _HA_PROFILES_CACHE.get(abs_path)
+        if cached is not None and cached[0] == cache_sig:
+            return {host: dict(entry) for host, entry in cached[1].items()}
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
             data = json.load(fh)
         if not isinstance(data, dict):
             return {}
@@ -311,11 +363,22 @@ def load_ha_profiles(path: str = HA_PROFILES_FILE) -> Dict[str, Dict[str, str]]:
             url = str(entry.get("url") or "").strip().rstrip("/")
             if not url:
                 continue
+            raw_tok = str(entry.get("token") or "").strip()
+            if raw_tok and secret_store.is_encrypted(raw_tok):
+                try:
+                    raw_tok = secret_store.decrypt_token(raw_tok)
+                except secret_store.SecretDecryptError as exc:
+                    logging.getLogger("ha_dashboard.common").error(
+                        "Cannot decrypt HA profile token for '%s': %s", host, exc
+                    )
+                    raw_tok = ""
             out[host.strip().lower()] = {
                 "url": url,
-                "token": str(entry.get("token") or "").strip(),
+                "token": raw_tok,
                 "dashboard_path": str(entry.get("dashboard_path") or "kindle-dashboard").strip(),
             }
+        if cache_sig is not None:
+            _HA_PROFILES_CACHE[abs_path] = (cache_sig, {h: dict(e) for h, e in out.items()})
         return out
     except Exception as exc:
         logging.getLogger("ha_dashboard.common").warning("Failed to read HA profiles '%s': %s", path, exc)
@@ -323,8 +386,17 @@ def load_ha_profiles(path: str = HA_PROFILES_FILE) -> Dict[str, Dict[str, str]]:
 
 
 def save_ha_profiles(profiles: Dict[str, Dict[str, str]], path: str = HA_PROFILES_FILE) -> None:
-    """Atomically write HA profiles JSON."""
-    atomic_write_text(path, json.dumps(profiles, indent=2, ensure_ascii=False) + "\n")
+    """Atomically write HA profiles JSON with device-encrypted tokens."""
+    to_disk: Dict[str, Dict[str, str]] = {}
+    for host, entry in profiles.items():
+        tok = str(entry.get("token") or "").strip()
+        to_disk[host] = {
+            "url": str(entry.get("url") or "").strip(),
+            "token": secret_store.encrypt_token(tok) if tok else "",
+            "dashboard_path": str(entry.get("dashboard_path") or "kindle-dashboard").strip(),
+        }
+    atomic_write_text(path, json.dumps(to_disk, indent=2, ensure_ascii=False) + "\n")
+    _HA_PROFILES_CACHE.pop(os.path.abspath(path), None)
 
 
 def upsert_ha_profile(
@@ -397,8 +469,15 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
         "FRONTLIGHT_MAX",
         "SHOW_CONTROLS",
     }
+    prepared_updates: Dict[str, str] = {}
+    for k, v in updates.items():
+        val_str = str(v)
+        if k in SECRET_CONFIG_KEYS and val_str.strip():
+            val_str = secret_store.encrypt_token(val_str)
+        prepared_updates[k] = val_str
+
     formatted = {
-        k: _format_shell_assignment(k, str(v), int_keys) for k, v in updates.items()
+        k: _format_shell_assignment(k, v, int_keys) for k, v in prepared_updates.items()
     }
 
     existing_lines = []
@@ -423,6 +502,57 @@ def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> N
         new_lines.append(assignment)
 
     atomic_write_text(cfg_path, "\n".join(new_lines) + "\n")
+
+
+def migrate_plaintext_secrets(
+    cfg_path: str = CFG_FILE,
+    profiles_path: str = HA_PROFILES_FILE,
+) -> bool:
+    """Re-save plaintext tokens in config.sh / ha_profiles.json as enc:v1 on the Kindle."""
+    if not secret_store.read_full_usid():
+        return False
+
+    migrated = False
+    if cfg_path and os.path.isfile(cfg_path):
+        raw_cfg: Dict[str, str] = {}
+        try:
+            with open(cfg_path, "r", encoding="utf-8", errors="replace") as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    if k in SECRET_CONFIG_KEYS:
+                        raw_cfg[k] = v.strip().strip('"').strip("'")
+        except OSError:
+            raw_cfg = {}
+
+        plain_updates = {
+            k: v for k, v in raw_cfg.items() if v and not secret_store.is_encrypted(v)
+        }
+        if plain_updates:
+            update_config_values(plain_updates, cfg_path)
+            migrated = True
+
+    if profiles_path and os.path.isfile(profiles_path):
+        try:
+            with open(profiles_path, "r", encoding="utf-8", errors="replace") as fh:
+                raw_profiles = json.load(fh)
+        except Exception:
+            raw_profiles = None
+        if isinstance(raw_profiles, dict):
+            has_plain = any(
+                isinstance(e, dict)
+                and str(e.get("token") or "").strip()
+                and not secret_store.is_encrypted(str(e.get("token") or "").strip())
+                for e in raw_profiles.values()
+            )
+            if has_plain:
+                save_ha_profiles(load_ha_profiles(profiles_path), profiles_path)
+                migrated = True
+
+    return migrated
 
 
 def find_fbink(override: str = "") -> str:
@@ -687,48 +817,65 @@ def read_charger_present() -> Optional[bool]:
     return None
 
 
-def read_battery_info() -> Dict[str, Optional[Any]]:
-    """Read battery percentage, mV, mA, mAh, temp (°C), and cycle count (PW2)."""
-    pct = _parse_first_int(run_cmd(["gasgauge-info", "-c"]))
-    mv = _parse_first_int(run_cmd(["gasgauge-info", "-v"]))
-    ma = _parse_first_int(run_cmd(["gasgauge-info", "-l"]))
-    mah = _parse_first_int(run_cmd(["gasgauge-info", "-m"]))
-    temp_f = _parse_first_int(run_cmd(["gasgauge-info", "-k"]))
+def read_battery_info(sysfs_glob: str = "/sys/class/power_supply/*") -> Dict[str, Optional[Any]]:
+    """Read battery values via sysfs first, with gasgauge-info fallback for missing fields."""
+    pct: Optional[int] = None
+    mv: Optional[int] = None
+    ma: Optional[int] = None
+    mah: Optional[int] = None
+    temp_f: Optional[int] = None
     cycles: Optional[int] = None
 
-    import glob
-
-    for base in sorted(glob.glob("/sys/class/power_supply/*")):
-        cap_p = os.path.join(base, "capacity")
-        if os.path.exists(cap_p):
+    if sysfs_glob:
+        for base in sorted(glob.glob(sysfs_glob)):
+            cap_p = os.path.join(base, "capacity")
+            if not os.path.exists(cap_p):
+                continue
             try:
-                if pct is None:
-                    with open(cap_p, "r", encoding="ascii", errors="ignore") as fh:
-                        pct = _parse_first_int(fh.read())
+                with open(cap_p, "r", encoding="ascii", errors="ignore") as fh:
+                    pct = _parse_first_int(fh.read())
                 v_p = os.path.join(base, "voltage_now")
-                c_p = os.path.join(base, "current_now")
-                if mv is None and os.path.exists(v_p):
+                uses_micro = False
+                if os.path.exists(v_p):
                     with open(v_p, "r", encoding="ascii", errors="ignore") as fh:
                         v_raw = _parse_first_int(fh.read())
                     if v_raw is not None:
-                        mv = v_raw // 1000 if v_raw > 10000 else v_raw
-                if ma is None and os.path.exists(c_p):
+                        uses_micro = v_raw > 10000
+                        mv = v_raw // 1000 if uses_micro else v_raw
+                c_p = os.path.join(base, "current_now")
+                if os.path.exists(c_p):
                     with open(c_p, "r", encoding="ascii", errors="ignore") as fh:
                         c_raw = _parse_first_int(fh.read())
                     if c_raw is not None:
-                        ma = c_raw // 1000 if abs(c_raw) > 10000 else c_raw
-                if mah is None and os.path.exists(os.path.join(base, "charge_now")):
-                    with open(os.path.join(base, "charge_now"), "r", encoding="ascii", errors="ignore") as fh:
-                        mah = _parse_first_int(fh.read())
-                if temp_f is None and os.path.exists(os.path.join(base, "temp")):
-                    with open(os.path.join(base, "temp"), "r", encoding="ascii", errors="ignore") as fh:
+                        ma = c_raw // 1000 if (uses_micro or abs(c_raw) > 10000) else c_raw
+                charge_p = os.path.join(base, "charge_now")
+                if os.path.exists(charge_p):
+                    with open(charge_p, "r", encoding="ascii", errors="ignore") as fh:
+                        chg_raw = _parse_first_int(fh.read())
+                    if chg_raw is not None:
+                        mah = chg_raw // 1000 if (uses_micro or chg_raw > 20000) else chg_raw
+                temp_p = os.path.join(base, "temp")
+                if os.path.exists(temp_p):
+                    with open(temp_p, "r", encoding="ascii", errors="ignore") as fh:
                         temp_f = _parse_first_int(fh.read())
-                if cycles is None and os.path.exists(os.path.join(base, "cycle_count")):
-                    with open(os.path.join(base, "cycle_count"), "r", encoding="ascii", errors="ignore") as fh:
+                cycle_p = os.path.join(base, "cycle_count")
+                if os.path.exists(cycle_p):
+                    with open(cycle_p, "r", encoding="ascii", errors="ignore") as fh:
                         cycles = _parse_first_int(fh.read())
                 break
             except Exception:
                 continue
+
+    if pct is None:
+        pct = _parse_first_int(run_cmd(["gasgauge-info", "-c"]))
+    if mv is None:
+        mv = _parse_first_int(run_cmd(["gasgauge-info", "-v"]))
+    if ma is None:
+        ma = _parse_first_int(run_cmd(["gasgauge-info", "-l"]))
+    if mah is None:
+        mah = _parse_first_int(run_cmd(["gasgauge-info", "-m"]))
+    if temp_f is None:
+        temp_f = _parse_first_int(run_cmd(["gasgauge-info", "-k"]))
 
     temp_c: Optional[float] = None
     if temp_f is not None:

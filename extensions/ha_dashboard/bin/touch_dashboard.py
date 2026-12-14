@@ -54,10 +54,12 @@ EXIT_SWITCH_TO_INTERACTIVE = 10
 TELEMETRY_EVENT = "kindle_ha_dashboard_telemetry"
 COVER_EVENT = "kindle_ha_dashboard_cover"
 GESTURE_EVENT = "kindle_ha_dashboard_gesture"
-SW_VERSION = "1.11.1"
+SW_VERSION = "1.12.0"
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
+STATUS_CACHE_TTL_SEC = 10.0
+NET_REFRESH_INTERVAL_SEC = 30.0
 
 UPDATE_MAX_FILES = 64
 UPDATE_MAX_UNPACKED_BYTES = 8 * 1024 * 1024
@@ -317,11 +319,19 @@ class TouchDashboardApp:
         self.blocked_ips = common.parse_ip_list(self.cfg.get("BLOCKED_IPS", ""))
         self.ha_profiles = common.load_ha_profiles(self.profiles_path)
         self._seed_current_ha_profile()
+        try:
+            if common.migrate_plaintext_secrets(self.cfg_path, self.profiles_path):
+                self.logger.info("Migrated plaintext tokens to device-encrypted storage")
+        except Exception as exc:
+            self.logger.warning("Token migration skipped: %s", exc)
         self._cmd_queue: "queue.Queue[Tuple[Dict[str, Any], threading.Event, Dict[str, Any]]]" = queue.Queue()
         self._wake_r: Optional[int] = None
         self._wake_w: Optional[int] = None
         self._status_lock = threading.Lock()
         self._status_snapshot: Dict[str, Any] = {}
+        self._status_snapshot_ts: float = 0.0
+        self._wifi_signal: str = ""
+        self._net_refresh_ts: float = 0.0
         self._api_server: Optional[device_server.KindleApiServer] = None
         self._mdns: Optional[device_server.MdnsAnnouncer] = None
         self._wlan_iface = common.detect_wlan_iface()
@@ -983,24 +993,51 @@ class TouchDashboardApp:
         rc = subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if rc != 0:
             self.logger.warning("FBInk exited with rc=%s", rc)
-        self._refresh_status_snapshot(telemetry=telemetry)
+        self._refresh_status_snapshot(telemetry=telemetry, batt_info=batt_info, refresh_net=False)
 
-    def _refresh_status_snapshot(self, telemetry: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    @staticmethod
+    def _gesture_store_for_status(store: Dict[str, Any]) -> Dict[str, Any]:
+        """Return a thread-safe shallow snapshot without internal recognizer caches."""
+        templates = [
+            {k: v for k, v in item.items() if not str(k).startswith("_")}
+            for item in (store.get("templates") or [])
+            if isinstance(item, dict)
+        ]
+        sliders = [dict(item) for item in (store.get("sliders") or []) if isinstance(item, dict)]
+        return {
+            "version": store.get("version", 1),
+            "updated_ts": store.get("updated_ts", 0),
+            "templates": templates,
+            "sliders": sliders,
+        }
+
+    def _refresh_status_snapshot(
+        self,
+        telemetry: Optional[Dict[str, Any]] = None,
+        batt_info: Optional[Dict[str, Optional[Any]]] = None,
+        refresh_net: bool = True,
+    ) -> Dict[str, Any]:
         """Build thread-safe device status dictionary from live hardware + app state."""
-        ip, mac = device_server.get_wlan_info(self._wlan_iface)
-        if ip:
-            self._ip = ip
-        if mac:
-            self._mac = mac
+        now_mono = time.monotonic()
+        if refresh_net or not self._ip or (now_mono - self._net_refresh_ts) >= NET_REFRESH_INTERVAL_SEC:
+            ip, mac = device_server.get_wlan_info(self._wlan_iface)
+            if ip:
+                self._ip = ip
+            if mac:
+                self._mac = mac
+            self._wifi_signal = common.run_cmd(["lipc-get-prop", "com.lab126.wifid", "signalStrength"]) or ""
+            self._net_refresh_ts = now_mono
 
-        batt_info = common.read_battery_info()
+        if batt_info is None:
+            batt_info = common.read_battery_info()
         sys_sens = common.read_pw2_system_sensors()
         batt_pct = batt_info["pct"]
         batt_mv = batt_info["mv"]
         batt_ma = batt_info["ma"]
         fl = telemetry["fl"] if telemetry and isinstance(telemetry.get("fl"), int) else get_frontlight()
-        wifi_sig = common.run_cmd(["lipc-get-prop", "com.lab126.wifid", "signalStrength"]) or ""
-        uptime = common.run_cmd(["uptime"])
+        wifi_sig = self._wifi_signal
+        up_sec = sys_sens.get("uptime_sec")
+        uptime = f"up {up_sec // 3600}h {(up_sec % 3600) // 60}m" if isinstance(up_sec, int) else ""
         autostart_path = os.path.join(common.EXT_DIR, "autostart")
         page_word = i18n.t(self.ui_lang, "page")
         views_meta = [
@@ -1070,19 +1107,16 @@ class TouchDashboardApp:
             "gestures_updated_ts": self.gesture_store.get("updated_ts", 0),
             "gestures_count": len(self.gesture_store.get("templates") or []),
             "sliders_count": len(self.gesture_store.get("sliders") or []),
-            "gestures_config": self.gesture_store,
-            "last_gesture": self._last_gesture_info,
+            "gestures_config": self._gesture_store_for_status(self.gesture_store),
+            "last_gesture": dict(self._last_gesture_info) if isinstance(self._last_gesture_info, dict) else None,
         }
         with self._status_lock:
             self._status_snapshot = snap
+            self._status_snapshot_ts = time.monotonic()
         return snap
 
-    def get_api_status(self) -> Dict[str, Any]:
-        """Return live telemetry/status JSON for HTTP /api/status callers."""
-        return self._refresh_status_snapshot()
-
-    def dispatch_api_command(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
-        """Enqueue a control command onto main loop and await completion."""
+    def _enqueue_main_command(self, cmd: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+        """Enqueue a command onto the main loop and await completion."""
         done = threading.Event()
         box: Dict[str, Any] = {}
         self._cmd_queue.put((cmd, done, box))
@@ -1091,10 +1125,40 @@ class TouchDashboardApp:
                 os.write(self._wake_w, b"x")
             except OSError:
                 pass
-        wait_sec = 30.0 if str(cmd.get("action") or "") == "apply_update" else 8.0
-        if not done.wait(timeout=wait_sec):
+        if not done.wait(timeout=timeout):
             raise TimeoutError("Control command timed out")
         return box
+
+    def get_api_status(self) -> Dict[str, Any]:
+        """Return thread-safe telemetry/status JSON for HTTP /api/status callers."""
+        now = time.monotonic()
+        with self._status_lock:
+            cached = dict(self._status_snapshot) if self._status_snapshot else None
+            age = now - self._status_snapshot_ts
+        if cached is not None and age < STATUS_CACHE_TTL_SEC:
+            return cached
+        if self._wake_w is not None:
+            if not self.running:
+                if cached is not None:
+                    cached["dashboard_active"] = False
+                    return cached
+                return {}
+            try:
+                res = self._enqueue_main_command({"action": "_refresh_status"}, timeout=2.0)
+                if isinstance(res.get("status"), dict):
+                    return dict(res["status"])
+            except Exception:
+                if cached is not None:
+                    return cached
+        return dict(self._refresh_status_snapshot())
+
+    def dispatch_api_command(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+        """Enqueue an external HTTP /api/control or /api/update command onto main loop."""
+        action = str(cmd.get("action") or "").strip()
+        if action.startswith("_"):
+            return {"ok": False, "error": f"Unknown action: {action}"}
+        wait_sec = 30.0 if action == "apply_update" else 8.0
+        return self._enqueue_main_command(cmd, timeout=wait_sec)
 
     def _process_pending_commands(self) -> Tuple[bool, bool, bool]:
         """Execute queued API commands on the main loop. Returns (redraw, flash, refresh_timer)."""
@@ -1110,7 +1174,12 @@ class TouchDashboardApp:
 
             try:
                 action = str(cmd.get("action", "")).strip()
-                if action == "set_frontlight":
+                if action == "_refresh_status":
+                    snap = self._refresh_status_snapshot()
+                    box.update({"ok": True, "action": action, "status": snap})
+                    done.set()
+                    continue
+                elif action == "set_frontlight":
                     lvl = set_frontlight(int(cmd["level"]), self.frontlight_max)
                     self.last_action = f"HA: Frontlight -> {lvl}/{self.frontlight_max}"
                     redraw = True
@@ -1454,6 +1523,27 @@ class TouchDashboardApp:
             raise res_box["error"]
         return int(res_box.get("status", 200))
 
+    def _refresh_entity_after_action(self, entity_id: str, service_domain: str = "") -> None:
+        """Refresh one entity state, falling back to full fetch for multi-entity triggers."""
+        base_url = self.cfg["HA_URL"]
+        token = self.cfg["HA_TOKEN"]
+        domain = entity_id.split(".", 1)[0] if "." in entity_id else ""
+        full_domains = ("scene", "script", "automation", "group", "button", "input_button")
+        if (
+            not entity_id
+            or domain in full_domains
+            or service_domain in ("scene", "script", "automation", "homeassistant")
+        ):
+            self.states = ha_client.fetch_states(base_url, token)
+            self.ha_sync_str = time.strftime("%H:%M:%S")
+            return
+        state = ha_client.fetch_entity_state(base_url, token, entity_id)
+        if state is not None:
+            self.states[entity_id] = state
+        else:
+            self.states = ha_client.fetch_states(base_url, token)
+        self.ha_sync_str = time.strftime("%H:%M:%S")
+
     def _handle_custom_stroke(
         self,
         down_x: int,
@@ -1486,8 +1576,7 @@ class TouchDashboardApp:
                         extra = {k: v for k, v in srv_data.items() if k != "entity_id"}
                         self._call_ha_service_safe(domain, service, eid, data=extra or None)
                         time.sleep(0.25)
-                        self.states = ha_client.fetch_states(self.cfg["HA_URL"], self.cfg["HA_TOKEN"])
-                        self.ha_sync_str = time.strftime("%H:%M:%S")
+                        self._refresh_entity_after_action(eid, domain)
                         friendly = ((self.states.get(eid) or {}).get("attributes") or {}).get("friendly_name") or eid
                         self.last_action = i18n.t(self.ui_lang, "slider_updated", name=friendly, val=disp)
                         self._push_gesture_event_to_ha(
@@ -1537,9 +1626,9 @@ class TouchDashboardApp:
                         domain, service, srv_data, new_val, disp = call_info
                         try:
                             extra = {k: v for k, v in srv_data.items() if k != "entity_id"}
-                            ha_client.call_service(self.cfg["HA_URL"], self.cfg["HA_TOKEN"], domain, service, eid, data=extra or None)
+                            self._call_ha_service_safe(domain, service, eid, data=extra or None)
                             time.sleep(0.25)
-                            self.states = ha_client.fetch_states(self.cfg["HA_URL"], self.cfg["HA_TOKEN"])
+                            self._refresh_entity_after_action(eid, domain)
                             self.last_action = i18n.t(self.ui_lang, "slider_updated", name=sname, val=disp)
                             self._push_gesture_event_to_ha(
                                 {
@@ -1580,7 +1669,7 @@ class TouchDashboardApp:
                         data=match.get("service_data") or None,
                     )
                     time.sleep(0.25)
-                    self.states = ha_client.fetch_states(self.cfg["HA_URL"], self.cfg["HA_TOKEN"])
+                    self._refresh_entity_after_action(eid, dom)
                 except Exception as exc:
                     self.logger.warning("Gesture service failed (%s): %s", eid, exc)
             self._push_gesture_event_to_ha(
@@ -2096,9 +2185,8 @@ class TouchDashboardApp:
             service = "turn_on" if domain in ("scene", "script", "automation") else "toggle"
             try:
                 self._call_ha_service_safe(domain, service, eid)
-                time.sleep(0.35)
-                self.states = ha_client.fetch_states(self.cfg["HA_URL"], self.cfg["HA_TOKEN"])
-                self.ha_sync_str = time.strftime("%H:%M:%S")
+                time.sleep(0.20)
+                self._refresh_entity_after_action(eid, domain)
                 new_st = eink_renderer.format_state(eid, self.states.get(eid), lang=self.ui_lang)
                 friendly = ((self.states.get(eid) or {}).get("attributes") or {}).get("friendly_name") or eid
                 self.last_action = f"{friendly}: {new_st}"

@@ -248,6 +248,6 @@ def render_lock_screen(
         hit_boxes.append(("cancel", (bx0, by0, bx1, by1), None))
 
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    img.save(buf, format="PNG", compress_level=1)
     common.atomic_write_bytes(out_path, buf.getvalue())
     return hit_boxes

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import base64
 import os
 import socket
 import struct
@@ -11,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -28,11 +30,213 @@ import gesture_engine  # noqa: E402
 import ha_client  # noqa: E402
 import i18n  # noqa: E402
 import pattern_lock  # noqa: E402
+import secret_store  # noqa: E402
 import touch_dashboard  # noqa: E402
+
+
+class SecretStoreTests(unittest.TestCase):
+    """Tests for device-bound token encryption and migration."""
+
+    def _write_usid(self, path: str, value: str) -> None:
+        with open(path, "w", encoding="ascii") as fh:
+            fh.write(value)
+
+    def test_roundtrip_usid_plus_key_and_key_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            usid_path = os.path.join(tmp, "usid")
+            key_path = os.path.join(tmp, "ha_dashboard.key")
+            self._write_usid(usid_path, "G000123456789")
+            encrypted = secret_store.encrypt_token(
+                "eyJ-test", usid_path=usid_path, key_path=key_path
+            )
+            self.assertTrue(encrypted.startswith("enc:v1:usid+key:"))
+            self.assertTrue(os.path.isfile(key_path))
+            with open(key_path, "rb") as fh:
+                self.assertEqual(len(fh.read()), 32)
+            if os.name == "posix":
+                self.assertEqual(os.stat(key_path).st_mode & 0o777, 0o600)
+            self.assertEqual(
+                secret_store.decrypt_token(encrypted, usid_path=usid_path, key_path=key_path),
+                "eyJ-test",
+            )
+
+    def test_roundtrip_usid_only_without_key_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            usid_path = os.path.join(tmp, "usid")
+            key_path = os.path.join(tmp, "missing", "ha_dashboard.key")
+            self._write_usid(usid_path, "G000123456789")
+            encrypted = secret_store.encrypt_token(
+                "us-id-token", usid_path=usid_path, key_path=key_path
+            )
+            self.assertTrue(encrypted.startswith("enc:v1:usid:"))
+            self.assertEqual(
+                secret_store.decrypt_token(encrypted, usid_path=usid_path, key_path=key_path),
+                "us-id-token",
+            )
+
+    def test_tampering_wrong_device_and_missing_key_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            usid_path = os.path.join(tmp, "usid")
+            key_path = os.path.join(tmp, "ha_dashboard.key")
+            self._write_usid(usid_path, "G000123456789")
+            encrypted = secret_store.encrypt_token(
+                "secret-token", usid_path=usid_path, key_path=key_path
+            )
+            prefix, ver, mode, b64 = encrypted.split(":", 3)
+            raw_bytes = bytearray(base64.urlsafe_b64decode(b64.encode("ascii")))
+            raw_bytes[-1] ^= 0x01
+            tampered = f"{prefix}:{ver}:{mode}:{base64.urlsafe_b64encode(bytes(raw_bytes)).decode('ascii')}"
+            with self.assertRaisesRegex(
+                secret_store.SecretDecryptError, "MAC verification failed"
+            ):
+                secret_store.decrypt_token(tampered, usid_path=usid_path, key_path=key_path)
+
+            other_usid = os.path.join(tmp, "other-usid")
+            self._write_usid(other_usid, "G999999999999")
+            with self.assertRaises(secret_store.SecretDecryptError):
+                secret_store.decrypt_token(encrypted, usid_path=other_usid, key_path=key_path)
+
+            os.unlink(key_path)
+            with self.assertRaises(secret_store.SecretDecryptError):
+                secret_store.decrypt_token(encrypted, usid_path=usid_path, key_path=key_path)
+
+    def test_profile_cache_decrypts_once_and_invalidates_on_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            usid_path = os.path.join(tmp, "usid")
+            key_path = os.path.join(tmp, "ha_dashboard.key")
+            profiles_path = os.path.join(tmp, "ha_profiles.json")
+            self._write_usid(usid_path, "G000123456789")
+            profiles = {
+                "192.168.1.10": {
+                    "url": "http://192.168.1.10:8123",
+                    "token": "cached-token",
+                    "dashboard_path": "kindle-dashboard",
+                }
+            }
+            with mock.patch.object(secret_store, "USID_PATH", usid_path), mock.patch.object(
+                secret_store, "LOCAL_KEY_PATH", key_path
+            ):
+                common.save_ha_profiles(profiles, profiles_path)
+                with mock.patch.object(
+                    secret_store, "decrypt_token", wraps=secret_store.decrypt_token
+                ) as decrypt:
+                    first = common.load_ha_profiles(profiles_path)
+                    first["192.168.1.10"]["token"] = "mutated"
+                    second = common.load_ha_profiles(profiles_path)
+                    self.assertEqual(decrypt.call_count, 1)
+                    self.assertEqual(second["192.168.1.10"]["token"], "cached-token")
+                common.save_ha_profiles(profiles, profiles_path)
+                refreshed = common.load_ha_profiles(profiles_path)
+                self.assertEqual(refreshed["192.168.1.10"]["token"], "cached-token")
+                os.unlink(key_path)
+                self.assertNotEqual(
+                    common.load_ha_profiles(profiles_path)["192.168.1.10"]["token"],
+                    "cached-token",
+                )
+                os.unlink(profiles_path)
+                self.assertEqual(common.load_ha_profiles(profiles_path), {})
+
+    def test_fallback_without_hardware_id_keeps_plaintext(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            encrypted = secret_store.encrypt_token(
+                "plain-fallback",
+                usid_path=os.path.join(tmp, "missing-usid"),
+                key_path=os.path.join(tmp, "ha_dashboard.key"),
+            )
+            self.assertEqual(encrypted, "plain-fallback")
+
+    def test_common_integration_profiles_migration_and_corruption(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            usid_path = os.path.join(tmp, "usid")
+            key_path = os.path.join(tmp, "ha_dashboard.key")
+            cfg_path = os.path.join(tmp, "config.sh")
+            profiles_path = os.path.join(tmp, "ha_profiles.json")
+            self._write_usid(usid_path, "G000123456789")
+
+            with mock.patch.object(secret_store, "USID_PATH", usid_path), mock.patch.object(
+                secret_store, "LOCAL_KEY_PATH", key_path
+            ):
+                common.update_config_values({"HA_TOKEN": "eyJ..."}, cfg_path=cfg_path)
+                with open(cfg_path, "r", encoding="utf-8") as fh:
+                    cfg_text = fh.read()
+                self.assertIn("enc:v1:usid+key:", cfg_text)
+                self.assertEqual(common.parse_config(cfg_path)["HA_TOKEN"], "eyJ...")
+
+                profiles = {
+                    "192.168.1.10": {
+                        "url": "http://192.168.1.10:8123",
+                        "token": "profile-token",
+                        "dashboard_path": "kindle-dashboard",
+                    }
+                }
+                common.save_ha_profiles(profiles, profiles_path)
+                self.assertEqual(profiles["192.168.1.10"]["token"], "profile-token")
+                with open(profiles_path, "r", encoding="utf-8") as fh:
+                    disk_profiles = json.load(fh)
+                self.assertTrue(
+                    disk_profiles["192.168.1.10"]["token"].startswith("enc:v1:")
+                )
+                self.assertEqual(
+                    common.load_ha_profiles(profiles_path)["192.168.1.10"]["token"],
+                    "profile-token",
+                )
+
+                with open(cfg_path, "w", encoding="utf-8") as fh:
+                    fh.write('HA_TOKEN="plain-migrate"\n')
+                with open(profiles_path, "w", encoding="utf-8") as fh:
+                    json.dump(
+                        {
+                            "192.168.1.10": {
+                                "url": "http://192.168.1.10:8123",
+                                "token": "profile-migrate",
+                                "dashboard_path": "kindle-dashboard",
+                            }
+                        },
+                        fh,
+                    )
+                self.assertTrue(
+                    common.migrate_plaintext_secrets(cfg_path, profiles_path)
+                )
+                self.assertFalse(
+                    common.migrate_plaintext_secrets(cfg_path, profiles_path)
+                )
+                self.assertEqual(common.parse_config(cfg_path)["HA_TOKEN"], "plain-migrate")
+                self.assertEqual(
+                    common.load_ha_profiles(profiles_path)["192.168.1.10"]["token"],
+                    "profile-migrate",
+                )
+
+                with open(cfg_path, "w", encoding="utf-8") as fh:
+                    fh.write('HA_TOKEN="enc:v1:usid+key:AAAA-BAD"\n')
+                self.assertEqual(common.parse_config(cfg_path)["HA_TOKEN"], "")
 
 
 class TestCommon(unittest.TestCase):
     """Tests for shared configuration parsing and atomic file helpers."""
+
+    def test_read_battery_info_prefers_sysfs_without_subprocesses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = os.path.join(tmp, "battery")
+            os.makedirs(base)
+            values = {
+                "capacity": "87",
+                "voltage_now": "4050000",
+                "current_now": "-8000",
+                "charge_now": "1250000",
+                "temp": "77",
+                "cycle_count": "12",
+            }
+            for name, value in values.items():
+                with open(os.path.join(base, name), "w", encoding="ascii") as fh:
+                    fh.write(value)
+            with mock.patch.object(common, "run_cmd", side_effect=AssertionError("gasgauge subprocess used")):
+                info = common.read_battery_info(os.path.join(tmp, "*"))
+            self.assertEqual(info["pct"], 87)
+            self.assertEqual(info["mv"], 4050)
+            self.assertEqual(info["ma"], -8)
+            self.assertEqual(info["mah"], 1250)
+            self.assertEqual(info["cycles"], 12)
+            self.assertEqual(info["temp_c"], 25.0)
 
     def test_parse_config_and_probe_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -219,6 +423,22 @@ class TestDeviceServer(unittest.TestCase):
 
 class TestHaClient(unittest.TestCase):
     """Tests for HA client helpers and RFC-6455 frame roundtrip."""
+
+    def test_fetch_entity_state_uses_quoted_single_entity_endpoint(self) -> None:
+        response = mock.Mock()
+        response.status_code = 200
+        response.raise_for_status = mock.Mock()
+        response.json.return_value = {"entity_id": "light.desk", "state": "on"}
+        with mock.patch.object(ha_client._SESSION, "get", return_value=response) as get:
+            state = ha_client.fetch_entity_state("http://ha.local:8123", "token", "light.desk")
+        self.assertEqual(state["state"], "on")
+        self.assertIn("/api/states/light.desk", get.call_args.args[0])
+
+        missing = mock.Mock(status_code=404)
+        with mock.patch.object(ha_client._SESSION, "get", return_value=missing):
+            self.assertIsNone(
+                ha_client.fetch_entity_state("http://ha.local:8123", "token", "light.missing")
+            )
 
     def test_downsample_keeps_endpoints(self) -> None:
         pts = [(float(i), float(i * 2)) for i in range(250)]
@@ -1446,7 +1666,7 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             else ""
         )
         try:
-            b = common.read_battery_info()
+            b = common.read_battery_info(sysfs_glob="")
             self.assertEqual(b["pct"], 82)
             self.assertEqual(b["mv"], 4050)
             self.assertEqual(b["ma"], -120)

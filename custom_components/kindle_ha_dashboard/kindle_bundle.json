@@ -1,7 +1,7 @@
 {
-  "version": "1.11.1",
-  "sha256": "bc3512c6d647c25e4b09c3dbae2f8e4f99111b3d021efcd2597ad424f1732988",
-  "size": 77459,
+  "version": "1.11.2",
+  "sha256": "c44921509a1c2c96ed75aea89fbe4938b563e7edd0c348587aad604dc959c35e",
+  "size": 80826,
   "files": [
     "bin/common.py",
     "bin/dashboard.sh",
@@ -12,6 +12,7 @@
     "bin/i18n.py",
     "bin/install_autostart.sh",
     "bin/pattern_lock.py",
+    "bin/secret_store.py",
     "bin/touch_dashboard.py",
     "config.xml",
     "menu.json"
