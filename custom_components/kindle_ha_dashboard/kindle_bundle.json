@@ -1,12 +1,13 @@
 {
-  "version": "1.10.2",
-  "sha256": "da0c41e51f21a0b923f06218c0d7b7ba08752776b28430b69ef4b43bb49fcc01",
-  "size": 64206,
+  "version": "1.11.0",
+  "sha256": "ef9f781a0bdf67a4d4b245187a38d8a027d7bde37212fd49c59c0b0e304b1a82",
+  "size": 77460,
   "files": [
     "bin/common.py",
     "bin/dashboard.sh",
     "bin/device_server.py",
     "bin/eink_renderer.py",
+    "bin/gesture_engine.py",
     "bin/ha_client.py",
     "bin/i18n.py",
     "bin/install_autostart.sh",

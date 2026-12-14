@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime
 import logging
 import time
@@ -151,6 +152,7 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.desired_sleep_interval_sec: int | None = None
         self.desired_sleep_settings_ts: int = 0
         self.last_seen: datetime | None = None
+        self._gesture_listeners: list[Callable[[str, dict[str, Any]], None]] = []
         super().__init__(
             hass,
             _LOGGER,
@@ -248,6 +250,45 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.async_set_updated_data(merged)
 
     @callback
+    def async_register_gesture_listener(
+        self, listener: Callable[[str, dict[str, Any]], None]
+    ) -> Callable[[], None]:
+        """Register a listener notified on Kindle gesture/slider events."""
+        self._gesture_listeners.append(listener)
+
+        def _unsub() -> None:
+            if listener in self._gesture_listeners:
+                self._gesture_listeners.remove(listener)
+
+        return _unsub
+
+    @callback
+    def async_handle_gesture_event(self, event: Event) -> None:
+        """Accept immediate gesture or slider events pushed by the Kindle."""
+        raw = event.data
+        if not isinstance(raw, dict):
+            return
+        ev_dev_id = str(raw.get("device_id") or "").strip().upper()
+        if not ev_dev_id or (self.device_id and ev_dev_id != self.device_id):
+            return
+        if not self.device_id:
+            self.device_id = ev_dev_id
+
+        kind = "slider" if str(raw.get("kind") or "").lower() == "slider" else "gesture"
+        attrs: dict[str, Any] = {
+            "gesture_id": str(raw.get("gesture_id") or ""),
+            "name": str(raw.get("name") or ""),
+        }
+        for key in ("score", "value", "delta", "entity_id", "event_name"):
+            if raw.get(key) is not None and raw.get(key) != "":
+                attrs[key] = raw.get(key)
+
+        now = dt_util.utcnow()
+        self.last_seen = now
+        for cb in list(self._gesture_listeners):
+            cb(kind, attrs)
+
+    @callback
     def async_handle_cover_event(self, event: Event) -> None:
         """Accept immediate cover open/close events pushed by the Kindle."""
         raw = event.data
@@ -268,6 +309,45 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_seen = now
         merged["last_seen"] = now
         self.async_set_updated_data(merged)
+
+    @callback
+    def async_register_gesture_listener(
+        self, listener: Callable[[str, dict[str, Any]], None]
+    ) -> Callable[[], None]:
+        """Register a listener notified on Kindle gesture/slider events."""
+        self._gesture_listeners.append(listener)
+
+        def _unsub() -> None:
+            if listener in self._gesture_listeners:
+                self._gesture_listeners.remove(listener)
+
+        return _unsub
+
+    @callback
+    def async_handle_gesture_event(self, event: Event) -> None:
+        """Accept immediate gesture or slider events pushed by the Kindle."""
+        raw = event.data
+        if not isinstance(raw, dict):
+            return
+        ev_dev_id = str(raw.get("device_id") or "").strip().upper()
+        if not ev_dev_id or (self.device_id and ev_dev_id != self.device_id):
+            return
+        if not self.device_id:
+            self.device_id = ev_dev_id
+
+        kind = "slider" if str(raw.get("kind") or "").lower() == "slider" else "gesture"
+        attrs: dict[str, Any] = {
+            "gesture_id": str(raw.get("gesture_id") or ""),
+            "name": str(raw.get("name") or ""),
+        }
+        for key in ("score", "value", "delta", "entity_id", "event_name"):
+            if raw.get(key) is not None and raw.get(key) != "":
+                attrs[key] = raw.get(key)
+
+        now = dt_util.utcnow()
+        self.last_seen = now
+        for cb in list(self._gesture_listeners):
+            cb(kind, attrs)
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -413,3 +493,42 @@ class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not isinstance(res, dict) or not res.get("ok"):
             raise HomeAssistantError(f"Kindle rejected update: {res}")
         return res
+
+    async def async_upsert_gesture(
+        self,
+        item_type: str,
+        item: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Create or update a gesture template or slider on the Kindle."""
+        return await self.async_send_control(
+            {
+                "action": "upsert_gesture",
+                "item_type": str(item_type or "template").strip().lower(),
+                "item": dict(item),
+            }
+        )
+
+    async def async_delete_gesture(self, gesture_id: str) -> dict[str, Any]:
+        """Delete a gesture template or slider by ID on the Kindle."""
+        return await self.async_send_control(
+            {
+                "action": "delete_gesture",
+                "id": str(gesture_id or "").strip(),
+            }
+        )
+
+    async def async_import_gestures(self, store: dict[str, Any]) -> dict[str, Any]:
+        """Import a complete gestures.json store onto the Kindle."""
+        return await self.async_send_control(
+            {
+                "action": "import_gestures",
+                "store": dict(store),
+            }
+        )
+
+    async def async_export_gestures(self) -> dict[str, Any]:
+        """Fetch and return the current gestures.json store from the Kindle."""
+        data = await async_fetch_kindle_status(self.hass, self.host, self.port)
+        self.async_set_updated_data(data)
+        cfg = data.get("gestures_config")
+        return dict(cfg) if isinstance(cfg, dict) else {"version": 1, "templates": [], "sliders": []}

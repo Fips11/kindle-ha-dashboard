@@ -90,6 +90,62 @@
           "description": "Switch the Kindle to this Home Assistant instance right after saving the profile."
         }
       }
+    },
+    "upsert_gesture": {
+      "name": "Create or update gesture / slider",
+      "description": "Create or update a $P gesture template or continuous slider configuration on the Kindle.",
+      "fields": {
+        "device_id": {
+          "name": "Kindle device",
+          "description": "Target Kindle device (optional when only one Kindle is configured)."
+        },
+        "item_type": {
+          "name": "Item type",
+          "description": "Whether to upsert a discrete gesture template or a continuous slider."
+        },
+        "item": {
+          "name": "Definition",
+          "description": "Gesture or slider object (must include id, name, action/target, etc.)."
+        }
+      }
+    },
+    "delete_gesture": {
+      "name": "Delete gesture / slider",
+      "description": "Remove a gesture template or slider from the Kindle by ID.",
+      "fields": {
+        "device_id": {
+          "name": "Kindle device",
+          "description": "Target Kindle device (optional when only one Kindle is configured)."
+        },
+        "gesture_id": {
+          "name": "Gesture or slider ID",
+          "description": "Identifier of the gesture template or slider to remove."
+        }
+      }
+    },
+    "import_gestures": {
+      "name": "Import gestures & sliders JSON",
+      "description": "Replace the Kindle gestures.json store with an exported JSON object.",
+      "fields": {
+        "device_id": {
+          "name": "Kindle device",
+          "description": "Target Kindle device (optional when only one Kindle is configured)."
+        },
+        "store": {
+          "name": "Gestures store",
+          "description": "Complete gestures store JSON object containing templates and sliders."
+        }
+      }
+    },
+    "export_gestures": {
+      "name": "Export gestures & sliders JSON",
+      "description": "Fetch the current gestures.json templates and sliders from the Kindle.",
+      "fields": {
+        "device_id": {
+          "name": "Kindle device",
+          "description": "Target Kindle device (optional when only one Kindle is configured)."
+        }
+      }
     }
   },
   "entity": {
@@ -122,6 +178,19 @@
       "dashboard_active": { "name": "Dashboard active" },
       "unlocked": { "name": "Pattern lock" },
       "cover_open": { "name": "Cover" }
+    },
+    "event": {
+      "gesture": {
+        "name": "Gesture",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "gesture": "Discrete gesture",
+              "slider": "Continuous slider"
+            }
+          }
+        }
+      }
     },
     "light": {
       "frontlight": { "name": "Frontlight" }

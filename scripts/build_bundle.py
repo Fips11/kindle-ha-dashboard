@@ -26,7 +26,7 @@ MANIFEST_PATH = COMP_DIR / "manifest.json"
 BUNDLE_TAR_PATH = COMP_DIR / "kindle_bundle.tar.gz"
 BUNDLE_META_PATH = COMP_DIR / "kindle_bundle.json"
 
-PROTECTED_FILES = frozenset({"config.sh", "ha_profiles.json", "autostart", ".env", ".env.example"})
+PROTECTED_FILES = frozenset({"config.sh", "ha_profiles.json", "gestures.json", "autostart", ".env", ".env.example"})
 ALLOWED_FILE_RE = re.compile(
     r"^(?:config\.xml|menu\.json|bin/[A-Za-z0-9_.-]+\.(?:py|sh)|fonts/[A-Za-z0-9_.-]+\.(?:ttf|otf))$"
 )

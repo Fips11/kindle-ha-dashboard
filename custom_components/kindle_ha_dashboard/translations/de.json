@@ -90,6 +90,62 @@
           "description": "Schaltet den Kindle nach dem Speichern sofort auf diese Home-Assistant-Instanz um."
         }
       }
+    },
+    "upsert_gesture": {
+      "name": "Geste / Regler anlegen oder ändern",
+      "description": "Legt eine $P-Gesten-Vorlage oder einen kontinuierlichen Regler auf dem Kindle an oder aktualisiert sie.",
+      "fields": {
+        "device_id": {
+          "name": "Kindle-Gerät",
+          "description": "Ziel-Kindle (optional, wenn nur ein Kindle eingerichtet ist)."
+        },
+        "item_type": {
+          "name": "Typ",
+          "description": "Auswahl zwischen diskreter Gesten-Vorlage (template) und kontinuierlichem Regler (slider)."
+        },
+        "item": {
+          "name": "Definition",
+          "description": "Gesten- oder Regler-Objekt (mit id, name, action/target usw.)."
+        }
+      }
+    },
+    "delete_gesture": {
+      "name": "Geste / Regler löschen",
+      "description": "Entfernt eine Gesten-Vorlage oder einen Regler anhand der ID vom Kindle.",
+      "fields": {
+        "device_id": {
+          "name": "Kindle-Gerät",
+          "description": "Ziel-Kindle (optional, wenn nur ein Kindle eingerichtet ist)."
+        },
+        "gesture_id": {
+          "name": "Gesten- oder Regler-ID",
+          "description": "ID der zu löschenden Geste oder des Reglers."
+        }
+      }
+    },
+    "import_gestures": {
+      "name": "Gesten & Regler (JSON) importieren",
+      "description": "Ersetzt die gestures.json auf dem Kindle durch ein exportiertes JSON-Objekt.",
+      "fields": {
+        "device_id": {
+          "name": "Kindle-Gerät",
+          "description": "Ziel-Kindle (optional, wenn nur ein Kindle eingerichtet ist)."
+        },
+        "store": {
+          "name": "Gesten-Set",
+          "description": "Vollständiges gestures.json-Objekt mit Templates und Sliders."
+        }
+      }
+    },
+    "export_gestures": {
+      "name": "Gesten & Regler (JSON) exportieren",
+      "description": "Liest alle aktuellen Gesten-Vorlagen und Regler aus gestures.json vom Kindle aus.",
+      "fields": {
+        "device_id": {
+          "name": "Kindle-Gerät",
+          "description": "Ziel-Kindle (optional, wenn nur ein Kindle eingerichtet ist)."
+        }
+      }
     }
   },
   "entity": {
@@ -122,6 +178,19 @@
       "dashboard_active": { "name": "Dashboard aktiv" },
       "unlocked": { "name": "Mustersperre" },
       "cover_open": { "name": "Schutzhülle" }
+    },
+    "event": {
+      "gesture": {
+        "name": "Geste",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "gesture": "Diskrete Geste",
+              "slider": "Kontinuierlicher Regler"
+            }
+          }
+        }
+      }
     },
     "light": {
       "frontlight": { "name": "Frontlight" }

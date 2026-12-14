@@ -24,6 +24,7 @@ if BIN_DIR not in sys.path:
 import common  # noqa: E402
 import device_server  # noqa: E402
 import eink_renderer  # noqa: E402
+import gesture_engine  # noqa: E402
 import ha_client  # noqa: E402
 import i18n  # noqa: E402
 import pattern_lock  # noqa: E402
@@ -1458,6 +1459,193 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             self.assertIn("uptime_sec", sys_s)
         finally:
             common.run_cmd = orig_run
+
+    def test_gesture_engine_p_recognizer_sliders_and_store(self):
+        import math
+
+        # 1. Multi-stroke X vs L recognition with scale & position invariance
+        x_sample = [
+            (100.0, 100.0, 0), (150.0, 150.0, 0), (200.0, 200.0, 0),
+            (200.0, 100.0, 1), (150.0, 150.0, 1), (100.0, 200.0, 1),
+        ]
+        l_sample = [
+            (100.0, 100.0, 0), (100.0, 200.0, 0), (100.0, 300.0, 0),
+            (160.0, 300.0, 0), (220.0, 300.0, 0),
+        ]
+        templates = [
+            {
+                "id": "cross",
+                "name": "Cross",
+                "enabled": True,
+                "action": "ha_event",
+                "samples": [[[x, y, s] for x, y, s in x_sample]],
+            },
+            {
+                "id": "letter_l",
+                "name": "Letter L",
+                "enabled": True,
+                "action": "refresh",
+                "samples": [[[x, y, s] for x, y, s in l_sample]],
+            },
+        ]
+        # Scaled + shifted X candidate
+        x_cand = [(x * 1.4 + 250.0, y * 1.4 + 320.0, s) for x, y, s in x_sample]
+        m_x = gesture_engine.recognize_gesture(x_cand, templates)
+        self.assertIsNotNone(m_x)
+        self.assertEqual(m_x["id"], "cross")
+        self.assertGreaterEqual(m_x["score"], 0.85)
+
+        l_cand = [(x * 0.8 + 40.0, y * 0.8 + 60.0, s) for x, y, s in l_sample]
+        m_l = gesture_engine.recognize_gesture(l_cand, templates)
+        self.assertIsNotNone(m_l)
+        self.assertEqual(m_l["id"], "letter_l")
+
+        # Short tap and horizontal swipe guards
+        self.assertTrue(gesture_engine.is_short_tap([(100.0, 100.0, 0), (112.0, 108.0, 0)]))
+        self.assertIsNone(gesture_engine.recognize_gesture([(100.0, 100.0, 0), (112.0, 108.0, 0)], templates))
+        self.assertTrue(gesture_engine.is_straight_horizontal_swipe([(400.0, 300.0, 0), (250.0, 305.0, 0), (120.0, 308.0, 0)]))
+
+        # 2. Circle slider (+CW vs -CCW)
+        cw_pts = [
+            (300.0 + 80.0 * math.cos(math.radians(a)), 300.0 + 80.0 * math.sin(math.radians(a)), 0)
+            for a in range(0, 270, 15)
+        ]
+        ccw_pts = list(reversed(cw_pts))
+        res_cw = gesture_engine.analyze_circle_gesture(cw_pts)
+        res_ccw = gesture_engine.analyze_circle_gesture(ccw_pts)
+        self.assertIsNotNone(res_cw)
+        self.assertIsNotNone(res_ccw)
+        self.assertGreater(res_cw["sweep_deg"], 180.0)
+        self.assertLess(res_ccw["sweep_deg"], -180.0)
+
+        # 3. Vertical tile slider + multi-domain service payloads
+        card_bounds = (20, 100, 360, 260)
+        v_up = gesture_engine.analyze_vertical_tile_slider([(180.0, 230.0, 0), (182.0, 130.0, 0)], card_bounds)
+        self.assertIsNotNone(v_up)
+        self.assertGreater(v_up["delta_pct"], 25.0)
+        self.assertLess(v_up["delta_pct"], 40.0)
+
+        light_call = gesture_engine.compute_entity_slider_call(
+            "light.desk", {"state": "on", "attributes": {"brightness": 128}}, 20.0
+        )
+        self.assertEqual(light_call[0], "light")
+        self.assertEqual(light_call[1], "turn_on")
+        self.assertEqual(light_call[2]["brightness_pct"], 70)
+
+        clim_call = gesture_engine.compute_entity_slider_call(
+            "climate.living", {"state": "heat", "attributes": {"temperature": 21.0, "min_temp": 15, "max_temp": 28, "target_temp_step": 0.5}}, 20.0
+        )
+        self.assertEqual(clim_call[0], "climate")
+        self.assertEqual(clim_call[2]["temperature"], 22.0)
+
+        cover_call = gesture_engine.compute_entity_slider_call("cover.blind", {"state": "open", "attributes": {"current_position": 40}}, 25.0)
+        self.assertEqual(cover_call[2]["position"], 65)
+        fan_call = gesture_engine.compute_entity_slider_call("fan.air", {"state": "on", "attributes": {"percentage": 50}}, -20.0)
+        self.assertEqual(fan_call[2]["percentage"], 30)
+        mp_call = gesture_engine.compute_entity_slider_call("media_player.tv", {"state": "playing", "attributes": {"volume_level": 0.4}}, 15.0)
+        self.assertAlmostEqual(mp_call[2]["volume_level"], 0.55)
+        num_call = gesture_engine.compute_entity_slider_call("number.target", {"state": "50", "attributes": {"min": 0, "max": 100, "step": 5}}, 10.0)
+        self.assertEqual(num_call[2]["value"], 60.0)
+
+        # 4. Store persistence, upsert preserving samples, toggle & delete
+        with tempfile.TemporaryDirectory() as tmp:
+            gpath = os.path.join(tmp, "gestures.json")
+            st = gesture_engine.load_gesture_store(gpath)
+            self.assertEqual(len(st["sliders"]), 1)
+            st = gesture_engine.upsert_gesture_item(st, "template", {"id": "g1", "name": "Test G1", "samples": [[[0, 0, 0], [50, 50, 0]]]})
+            st = gesture_engine.upsert_gesture_item(st, "template", {"id": "g1", "name": "Renamed G1"})
+            self.assertEqual(len(st["templates"][0]["samples"]), 1)
+            self.assertEqual(st["templates"][0]["name"], "Renamed G1")
+            st = gesture_engine.toggle_gesture_item(st, "g1")
+            self.assertFalse(st["templates"][0]["enabled"])
+            saved = gesture_engine.save_gesture_store(gpath, st)
+            reloaded = gesture_engine.load_gesture_store(gpath)
+            self.assertEqual(reloaded["templates"][0]["id"], saved["templates"][0]["id"])
+            st2 = gesture_engine.delete_gesture_item(reloaded, "g1")
+            self.assertEqual(st2["templates"], [])
+
+    def test_touch_dashboard_gesture_enrollment_and_api(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.sh")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    'HA_URL="http://127.0.0.1:8123"\n'
+                    'HA_TOKEN="tok"\n'
+                    'UI_LANG="de"\n'
+                    f'LOG_FILE="{os.path.join(tmp, "td.log")}"\n'
+                )
+            app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+            try:
+                # Open Gestures screen from Options submenu
+                opt_png = os.path.join(tmp, "opts.png")
+                opt_hits = app.renderer.render_menu_screen(opt_png, info={}, telemetry={"batt": "90%", "fl": 4, "fl_max": 24}, submenu="options")
+                g_btn = next((h for h in opt_hits if h[0] == "menu_open_gestures"), None)
+                self.assertIsNotNone(g_btn)
+                app.menu_screen_active = True
+                app.menu_submenu = "options"
+                app.hit_boxes = opt_hits
+                gx = (g_btn[1][0] + g_btn[1][2]) // 2
+                gy = (g_btn[1][1] + g_btn[1][3]) // 2
+                redraw, _ = app.handle_gesture(gx, gy, gx, gy)
+                self.assertTrue(redraw)
+                self.assertTrue(app.gestures_screen_active)
+
+                # Render gestures screen & tap + Neue Geste -> opens enrollment
+                g_png = os.path.join(tmp, "gestures.png")
+                g_hits = app.renderer.render_gestures_screen(g_png, app.gesture_store, {"batt": "90%", "fl": 4, "fl_max": 24})
+                app.hit_boxes = g_hits
+                add_btn = next(h for h in g_hits if h[0] == "gesture_add_new")
+                ax = (add_btn[1][0] + add_btn[1][2]) // 2
+                ay = (add_btn[1][1] + add_btn[1][3]) // 2
+                redraw, _ = app.handle_gesture(ax, ay, ax, ay)
+                self.assertTrue(redraw)
+                self.assertTrue(app.gesture_enroll_active)
+
+                # Draw 2 samples & save
+                for _ in range(2):
+                    stroke = [(100.0, 200.0, 0), (200.0, 400.0, 0), (300.0, 200.0, 0)]
+                    app.handle_gesture(100, 200, 300, 200, stroke_pts=stroke)
+                    e_hits = app.renderer.render_gesture_enroll_screen(
+                        os.path.join(tmp, "enroll.png"),
+                        app._enroll_target_name,
+                        len(app._enroll_samples),
+                        app._enroll_current_pts,
+                        {"batt": "90%", "fl": 4, "fl_max": 24},
+                    )
+                    app.hit_boxes = e_hits
+                    acc = next(h for h in e_hits if h[0] == "enroll_accept")
+                    app.handle_gesture((acc[1][0] + acc[1][2]) // 2, (acc[1][1] + acc[1][3]) // 2, (acc[1][0] + acc[1][2]) // 2, (acc[1][1] + acc[1][3]) // 2)
+
+                e_hits = app.renderer.render_gesture_enroll_screen(
+                    os.path.join(tmp, "enroll2.png"),
+                    app._enroll_target_name,
+                    len(app._enroll_samples),
+                    app._enroll_current_pts,
+                    {"batt": "90%", "fl": 4, "fl_max": 24},
+                )
+                app.hit_boxes = e_hits
+                sav = next(h for h in e_hits if h[0] == "enroll_save")
+                app.handle_gesture((sav[1][0] + sav[1][2]) // 2, (sav[1][1] + sav[1][3]) // 2, (sav[1][0] + sav[1][2]) // 2, (sav[1][1] + sav[1][3]) // 2)
+                self.assertFalse(app.gesture_enroll_active)
+                self.assertTrue(app.gestures_screen_active)
+                self.assertEqual(len(app.gesture_store["templates"][0]["samples"]), 2)
+
+                # API upsert / export / import / delete
+                for cmd in (
+                    {"action": "upsert_gesture", "item_type": "slider", "item": {"id": "sl_lamp", "name": "Lamp", "kind": "circle", "target": "ha_entity", "entity_id": "light.desk"}},
+                    {"action": "export_gestures"},
+                    {"action": "delete_gesture", "id": "sl_lamp"},
+                ):
+                    done = threading.Event()
+                    box: dict = {}
+                    app._cmd_queue.put((cmd, done, box))
+                    app._process_pending_commands()
+                    self.assertTrue(box.get("ok"), msg=f"API cmd failed: {cmd} -> {box}")
+                self.assertNotIn("sl_lamp", [s["id"] for s in app.gesture_store["sliders"]])
+            finally:
+                for hnd in list(app.logger.handlers):
+                    hnd.close()
+                    app.logger.removeHandler(hnd)
 
 
 if __name__ == "__main__":

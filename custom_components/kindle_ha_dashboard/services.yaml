@@ -25,3 +25,55 @@ push_ha_profile:
       default: true
       selector:
         boolean:
+
+upsert_gesture:
+  fields:
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: kindle_ha_dashboard
+    item_type:
+      required: false
+      default: "template"
+      selector:
+        select:
+          options:
+            - "template"
+            - "slider"
+    item:
+      required: true
+      selector:
+        object:
+
+delete_gesture:
+  fields:
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: kindle_ha_dashboard
+    gesture_id:
+      required: true
+      selector:
+        text:
+
+import_gestures:
+  fields:
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: kindle_ha_dashboard
+    store:
+      required: true
+      selector:
+        object:
+
+export_gestures:
+  fields:
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: kindle_ha_dashboard

@@ -38,6 +38,7 @@ if BIN_DIR not in sys.path:
 import common  # noqa: E402
 import device_server  # noqa: E402
 import eink_renderer  # noqa: E402
+import gesture_engine  # noqa: E402
 import ha_client  # noqa: E402
 import i18n  # noqa: E402
 import pattern_lock  # noqa: E402
@@ -52,14 +53,15 @@ SLEEP_STARTED_FILE = "/tmp/ha_dashboard_sleep_started.ts"
 EXIT_SWITCH_TO_INTERACTIVE = 10
 TELEMETRY_EVENT = "kindle_ha_dashboard_telemetry"
 COVER_EVENT = "kindle_ha_dashboard_cover"
-SW_VERSION = "1.10.2"
+GESTURE_EVENT = "kindle_ha_dashboard_gesture"
+SW_VERSION = "1.11.0"
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
 
 UPDATE_MAX_FILES = 64
 UPDATE_MAX_UNPACKED_BYTES = 8 * 1024 * 1024
-UPDATE_PROTECTED_FILES = frozenset({"config.sh", "ha_profiles.json", "autostart", ".env", ".env.example"})
+UPDATE_PROTECTED_FILES = frozenset({"config.sh", "ha_profiles.json", "gestures.json", "autostart", ".env", ".env.example"})
 _UPDATE_ALLOWED_FILE_RE = re.compile(
     r"^(?:config\.xml|menu\.json|bin/[A-Za-z0-9_.-]+\.(?:py|sh)|fonts/[A-Za-z0-9_.-]+\.(?:ttf|otf))$"
 )
@@ -299,6 +301,16 @@ class TouchDashboardApp:
         self.clients_screen_active = False
         self.menu_screen_active = False
         self.menu_submenu = "main"
+        self.gestures_screen_active = False
+        self.gesture_enroll_active = False
+        self._enroll_target_id = ""
+        self._enroll_target_name = ""
+        self._enroll_samples: List[List[List[float]]] = []
+        self._enroll_current_pts: List[gesture_engine.Point] = []
+        self._enroll_stroke_id = 0
+        self._last_gesture_info: Optional[Dict[str, Any]] = None
+        self.gestures_path = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "gestures.json")
+        self.gesture_store = gesture_engine.load_gesture_store(self.gestures_path)
         self.profiles_path = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "ha_profiles.json")
         self.ip_filter_mode = self._normalize_ip_filter_mode(self.cfg.get("IP_FILTER_MODE", "blacklist"))
         self.allowed_ips = common.parse_ip_list(self.cfg.get("ALLOWED_IPS", ""))
@@ -896,6 +908,22 @@ class TouchDashboardApp:
                 allow_cancel=(self.lock_mode == "control"),
                 lang=self.ui_lang,
             )
+        elif self.gesture_enroll_active:
+            self.hit_boxes = self.renderer.render_gesture_enroll_screen(
+                out_path=out_path,
+                name=self._enroll_target_name or self._enroll_target_id,
+                samples_done=len(self._enroll_samples),
+                current_pts=self._enroll_current_pts,
+                telemetry=telemetry,
+                last_action=self.last_action,
+            )
+        elif self.gestures_screen_active:
+            self.hit_boxes = self.renderer.render_gestures_screen(
+                out_path=out_path,
+                store=self.gesture_store,
+                telemetry=telemetry,
+                last_action=self.last_action,
+            )
         elif self.clients_screen_active:
             self.hit_boxes = self.renderer.render_clients_screen(
                 out_path=out_path,
@@ -1039,6 +1067,11 @@ class TouchDashboardApp:
             "ip_filter_mode": self.ip_filter_mode,
             "allowed_ips": list(self.allowed_ips),
             "blocked_ips": list(self.blocked_ips),
+            "gestures_updated_ts": self.gesture_store.get("updated_ts", 0),
+            "gestures_count": len(self.gesture_store.get("templates") or []),
+            "sliders_count": len(self.gesture_store.get("sliders") or []),
+            "gestures_config": self.gesture_store,
+            "last_gesture": self._last_gesture_info,
         }
         with self._status_lock:
             self._status_snapshot = snap
@@ -1239,6 +1272,34 @@ class TouchDashboardApp:
                         self.last_action = i18n.t(self.ui_lang, "clients_profile_saved", host=host)
                         redraw = bool(self.clients_screen_active)
                         flash = False
+                elif action == "upsert_gesture":
+                    item_type = str(cmd.get("item_type") or "template").strip().lower()
+                    item = cmd.get("item")
+                    if not isinstance(item, dict):
+                        raise ValueError("Missing gesture item dict")
+                    updated = gesture_engine.upsert_gesture_item(self.gesture_store, item_type, item)
+                    self.gesture_store = gesture_engine.save_gesture_store(self.gestures_path, updated)
+                    self.last_action = i18n.t(self.ui_lang, "gesture_saved", name=item.get("name") or item.get("id"))
+                    redraw = bool(self.gestures_screen_active)
+                    flash = False
+                elif action == "delete_gesture":
+                    gid = str(cmd.get("id") or "").strip()
+                    if not gid:
+                        raise ValueError("Missing gesture id")
+                    updated = gesture_engine.delete_gesture_item(self.gesture_store, gid)
+                    self.gesture_store = gesture_engine.save_gesture_store(self.gestures_path, updated)
+                    self.last_action = i18n.t(self.ui_lang, "gesture_deleted", name=gid)
+                    redraw = bool(self.gestures_screen_active)
+                    flash = False
+                elif action == "import_gestures":
+                    raw_store = cmd.get("store")
+                    self.gesture_store = gesture_engine.save_gesture_store(self.gestures_path, raw_store)
+                    self.last_action = i18n.t(self.ui_lang, "ha_config_saved")
+                    redraw = bool(self.gestures_screen_active)
+                    flash = False
+                elif action == "export_gestures":
+                    redraw = False
+                    flash = False
                 elif action == "apply_update":
                     if not self.allow_remote_update:
                         box.update(
@@ -1305,10 +1366,56 @@ class TouchDashboardApp:
     def hit_test(self, x: int, y: int) -> Optional[eink_renderer.HitBox]:
         """Return matching (action_type, rect, payload) for tap (x, y); last match wins."""
         for item in reversed(self.hit_boxes):
-            _, (x0, y0, x1, y1), _ = item
+            kind, (x0, y0, x1, y1), _ = item
+            if kind == "tile_slider":
+                continue
             if x0 <= x <= x1 and y0 <= y <= y1:
                 return item
         return None
+
+    def _find_tile_slider_hit(self, x: int, y: int) -> Optional[Tuple[str, Tuple[int, int, int, int]]]:
+        """Return (entity_id, card_bounds) if (x, y) starts inside a controllable tile slider."""
+        for kind, rect, payload in reversed(self.hit_boxes):
+            if kind == "tile_slider" and payload:
+                x0, y0, x1, y1 = rect
+                if x0 <= x <= x1 and y0 <= y <= y1:
+                    return (str(payload), rect)
+        return None
+
+    def _push_gesture_event_to_ha(self, payload: Dict[str, Any]) -> None:
+        """Fire kindle_ha_dashboard_gesture event to HA (best effort)."""
+        base_url = str(self.cfg.get("HA_URL") or "").strip()
+        token = str(self.cfg.get("HA_TOKEN") or "").strip()
+        if not base_url or not token or not self._device_id:
+            return
+        full_payload = dict(payload)
+        full_payload["device_id"] = self._device_id
+        full_payload["ts"] = int(time.time())
+        self._last_gesture_info = full_payload
+        try:
+            ha_client.fire_event(base_url, token, GESTURE_EVENT, full_payload, timeout=5.0)
+            self.logger.info("Pushed gesture event to HA: %s", full_payload)
+        except Exception as exc:
+            self.logger.warning("Failed pushing gesture event to HA: %s", exc)
+
+    def _has_multistroke_template(self) -> bool:
+        """Return True if any enabled template uses >= 2 strokes."""
+        for tpl in self.gesture_store.get("templates") or []:
+            if not tpl.get("enabled", True):
+                continue
+            for sample in tpl.get("samples") or []:
+                if len({int(p[2]) if len(p) >= 3 else 0 for p in sample}) >= 2:
+                    return True
+        return False
+
+    def _commit_enroll_current(self) -> bool:
+        """Move current enrollment strokes into _enroll_samples; return True if added."""
+        if len(self._enroll_current_pts) >= 2 and not gesture_engine.is_short_tap(self._enroll_current_pts):
+            self._enroll_samples.append([[round(p[0], 1), round(p[1], 1), int(p[2])] for p in self._enroll_current_pts])
+            self._enroll_current_pts = []
+            self._enroll_stroke_id = 0
+            return True
+        return False
 
     def _default_chart_hours(self, chart_key: str) -> int:
         """Look up configured default hours_to_show for chart_key in active view."""
@@ -1319,9 +1426,301 @@ class TouchDashboardApp:
                 return def_h
         return 24
 
-    def handle_gesture(self, down_x: int, down_y: int, cur_x: int, cur_y: int) -> Tuple[bool, bool]:
-        """Process swipe or tap. Returns (should_redraw, flash)."""
+    def _call_ha_service_safe(
+        self,
+        domain: str,
+        service: str,
+        entity_id: str,
+        data: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        """Invoke HA service without deadlocking if HA calls back into Kindle /api/control."""
+        res_box: Dict[str, Any] = {}
+
+        def _worker() -> None:
+            try:
+                res_box["status"] = ha_client.call_service(
+                    self.cfg["HA_URL"], self.cfg["HA_TOKEN"], domain, service, entity_id, data=data
+                )
+            except Exception as exc:
+                res_box["error"] = exc
+
+        t = threading.Thread(target=_worker, name="ha-svc-call", daemon=True)
+        t.start()
+        while t.is_alive():
+            self._process_pending_commands()
+            t.join(0.05)
+        self._process_pending_commands()
+        if "error" in res_box:
+            raise res_box["error"]
+        return int(res_box.get("status", 200))
+
+    def _handle_custom_stroke(
+        self,
+        down_x: int,
+        down_y: int,
+        cur_x: int,
+        cur_y: int,
+        pts: Sequence[gesture_engine.Point],
+    ) -> Optional[Tuple[bool, bool]]:
+        """Evaluate tile slider, continuous circle slider, and $P discrete templates."""
+        if gesture_engine.is_short_tap(pts) or gesture_engine.is_straight_horizontal_swipe(pts, swipe_px=float(self.swipe_px)):
+            return None
+
+        if self.is_lock_enabled() and not self.is_unlocked():
+            self.pending_gesture = (down_x, down_y, cur_x, cur_y)
+            self.lock_screen_active = True
+            self.lock_feedback_msg = ""
+            self.last_action = i18n.t(self.ui_lang, "lock_enter_prompt")
+            return (True, False)
+
+        # 1. Vertical tile slider inside controllable card bounds
+        tile_hit = self._find_tile_slider_hit(down_x, down_y)
+        if tile_hit is not None:
+            eid, card_bounds = tile_hit
+            v_res = gesture_engine.analyze_vertical_tile_slider(pts, card_bounds)
+            if v_res is not None:
+                call_info = gesture_engine.compute_entity_slider_call(eid, self.states.get(eid), v_res["delta_pct"])
+                if call_info is not None:
+                    domain, service, srv_data, new_val, disp = call_info
+                    try:
+                        extra = {k: v for k, v in srv_data.items() if k != "entity_id"}
+                        self._call_ha_service_safe(domain, service, eid, data=extra or None)
+                        time.sleep(0.25)
+                        self.states = ha_client.fetch_states(self.cfg["HA_URL"], self.cfg["HA_TOKEN"])
+                        self.ha_sync_str = time.strftime("%H:%M:%S")
+                        friendly = ((self.states.get(eid) or {}).get("attributes") or {}).get("friendly_name") or eid
+                        self.last_action = i18n.t(self.ui_lang, "slider_updated", name=friendly, val=disp)
+                        self._push_gesture_event_to_ha(
+                            {
+                                "kind": "slider",
+                                "gesture_id": f"tile_{domain}",
+                                "name": friendly,
+                                "entity_id": eid,
+                                "value": new_val,
+                                "delta": v_res["delta_pct"],
+                            }
+                        )
+                    except Exception as exc:
+                        self.logger.warning("Tile slider call failed (%s): %s", eid, exc)
+                        self.last_action = i18n.t(self.ui_lang, "toggle_error", eid=eid, err=type(exc).__name__)
+                    return (True, False)
+
+        # 2. Continuous circle sliders (e.g. Frontlight live circle or bound HA entity)
+        circ = gesture_engine.analyze_circle_gesture(pts)
+        if circ is not None:
+            for sl in self.gesture_store.get("sliders") or []:
+                if not sl.get("enabled", True) or str(sl.get("kind") or "circle") != "circle":
+                    continue
+                target = str(sl.get("target") or "frontlight")
+                sname = str(sl.get("name") or sl.get("id") or "slider")
+                if target == "frontlight":
+                    cur_fl = get_frontlight()
+                    step_delta = int(round((circ["delta_pct"] / 100.0) * float(self.frontlight_max)))
+                    if step_delta == 0:
+                        step_delta = 1 if circ["delta_pct"] > 0 else -1
+                    nv = set_frontlight(cur_fl + step_delta, self.frontlight_max)
+                    self.last_action = i18n.t(self.ui_lang, "slider_updated", name=sname, val=f"{nv}/{self.frontlight_max}")
+                    self._push_gesture_event_to_ha(
+                        {
+                            "kind": "slider",
+                            "gesture_id": str(sl.get("id") or "frontlight_circle"),
+                            "name": sname,
+                            "value": nv,
+                            "delta": circ["delta_pct"],
+                        }
+                    )
+                    return (True, False)
+                eid = str(sl.get("entity_id") or "").strip()
+                if eid:
+                    call_info = gesture_engine.compute_entity_slider_call(eid, self.states.get(eid), circ["delta_pct"])
+                    if call_info is not None:
+                        domain, service, srv_data, new_val, disp = call_info
+                        try:
+                            extra = {k: v for k, v in srv_data.items() if k != "entity_id"}
+                            ha_client.call_service(self.cfg["HA_URL"], self.cfg["HA_TOKEN"], domain, service, eid, data=extra or None)
+                            time.sleep(0.25)
+                            self.states = ha_client.fetch_states(self.cfg["HA_URL"], self.cfg["HA_TOKEN"])
+                            self.last_action = i18n.t(self.ui_lang, "slider_updated", name=sname, val=disp)
+                            self._push_gesture_event_to_ha(
+                                {
+                                    "kind": "slider",
+                                    "gesture_id": str(sl.get("id") or ""),
+                                    "name": sname,
+                                    "entity_id": eid,
+                                    "value": new_val,
+                                    "delta": circ["delta_pct"],
+                                }
+                            )
+                        except Exception as exc:
+                            self.logger.warning("Circle slider call failed (%s): %s", eid, exc)
+                            self.last_action = i18n.t(self.ui_lang, "toggle_error", eid=eid, err=type(exc).__name__)
+                        return (True, False)
+
+        # 3. Discrete $P templates
+        match = gesture_engine.recognize_gesture(pts, self.gesture_store.get("templates") or [])
+        if match is not None:
+            pct_score = int(round(float(match["score"]) * 100.0))
+            self.last_action = i18n.t(self.ui_lang, "gesture_triggered", name=match["name"], score=pct_score)
+            act = match.get("action") or "ha_event"
+            eid = str(match.get("entity_id") or "").strip()
+            if act == "refresh":
+                self.history_cache.clear()
+                self.load_data(force_config=True, force_history=True)
+            elif act == "sleep":
+                self._pending_sleep_handoff = True
+                self.running = False
+            elif act == "ha_service" and eid and match.get("service"):
+                srv = str(match["service"])
+                dom, srv_name = srv.split(".", 1) if "." in srv else (eid.split(".", 1)[0], srv)
+                try:
+                    self._call_ha_service_safe(
+                        dom,
+                        srv_name,
+                        eid,
+                        data=match.get("service_data") or None,
+                    )
+                    time.sleep(0.25)
+                    self.states = ha_client.fetch_states(self.cfg["HA_URL"], self.cfg["HA_TOKEN"])
+                except Exception as exc:
+                    self.logger.warning("Gesture service failed (%s): %s", eid, exc)
+            self._push_gesture_event_to_ha(
+                {
+                    "kind": "gesture",
+                    "gesture_id": match["id"],
+                    "name": match["name"],
+                    "score": match["score"],
+                    "entity_id": eid,
+                    "event_name": match.get("event_name") or match["id"],
+                }
+            )
+            return (True, False)
+
+        return None
+
+    def handle_gesture(
+        self,
+        down_x: int,
+        down_y: int,
+        cur_x: int,
+        cur_y: int,
+        stroke_pts: Optional[Sequence[gesture_engine.Point]] = None,
+    ) -> Tuple[bool, bool]:
+        """Process swipe, tap, custom $P gesture, or continuous slider. Returns (should_redraw, flash)."""
         kind = classify_gesture(down_x, down_y, cur_x, cur_y, swipe_px=self.swipe_px)
+
+        if self.gesture_enroll_active:
+            hit = self.hit_test(cur_x, cur_y) if kind == "tap" else None
+            if hit is not None:
+                action, _, _ = hit
+                if action == "enroll_cancel":
+                    self.gesture_enroll_active = False
+                    self.gestures_screen_active = True
+                    self._enroll_current_pts = []
+                    self._enroll_samples = []
+                    self._enroll_stroke_id = 0
+                    self.last_action = i18n.t(self.ui_lang, "gestures_title")
+                    return (True, True)
+                if action == "enroll_clear":
+                    self._enroll_current_pts = []
+                    self._enroll_stroke_id = 0
+                    return (True, False)
+                if action == "enroll_accept":
+                    self._commit_enroll_current()
+                    return (True, False)
+                if action == "enroll_save":
+                    self._commit_enroll_current()
+                    if len(self._enroll_samples) >= 2:
+                        updated = gesture_engine.upsert_gesture_item(
+                            self.gesture_store,
+                            "template",
+                            {
+                                "id": self._enroll_target_id,
+                                "name": self._enroll_target_name or self._enroll_target_id,
+                                "samples": list(self._enroll_samples),
+                            },
+                        )
+                        self.gesture_store = gesture_engine.save_gesture_store(self.gestures_path, updated)
+                        self.last_action = i18n.t(
+                            self.ui_lang,
+                            "gesture_saved",
+                            name=self._enroll_target_name or self._enroll_target_id,
+                        )
+                        self.gesture_enroll_active = False
+                        self.gestures_screen_active = True
+                        self._enroll_current_pts = []
+                        self._enroll_samples = []
+                        self._enroll_stroke_id = 0
+                        return (True, True)
+                    return (True, False)
+
+            # Collect drawn points inside enrollment canvas box
+            pts_in = list(stroke_pts or [])
+            if len(pts_in) >= 2 and not gesture_engine.is_short_tap(pts_in):
+                sid = self._enroll_stroke_id
+                for px, py, _ in pts_in:
+                    self._enroll_current_pts.append((float(px), float(py), sid))
+                self._enroll_stroke_id += 1
+                return (True, False)
+            return (False, False)
+
+        if self.gestures_screen_active:
+            if kind != "tap":
+                return (False, False)
+            hit = self.hit_test(cur_x, cur_y)
+            if not hit:
+                return (False, False)
+            action, _, payload = hit
+            if action == "gesture_back_options":
+                self.gestures_screen_active = False
+                self.menu_screen_active = True
+                self.menu_submenu = "options"
+                self.last_action = i18n.t(self.ui_lang, "menu_options_title")
+                return (True, True)
+            if action == "gesture_add_new":
+                existing_ids = {str(t.get("id") or "") for t in (self.gesture_store.get("templates") or [])}
+                idx_n = len(existing_ids) + 1
+                while f"gesture_{idx_n}" in existing_ids:
+                    idx_n += 1
+                new_id = f"gesture_{idx_n}"
+                new_name = f"Geste {idx_n}" if self.ui_lang == "de" else f"Gesture {idx_n}"
+                updated = gesture_engine.upsert_gesture_item(
+                    self.gesture_store,
+                    "template",
+                    {"id": new_id, "name": new_name, "action": "ha_event", "enabled": True, "samples": []},
+                )
+                self.gesture_store = gesture_engine.save_gesture_store(self.gestures_path, updated)
+                self._enroll_target_id = new_id
+                self._enroll_target_name = new_name
+                self._enroll_samples = []
+                self._enroll_current_pts = []
+                self._enroll_stroke_id = 0
+                self.gestures_screen_active = False
+                self.gesture_enroll_active = True
+                return (True, True)
+            if action == "gesture_train":
+                gid = str(payload or "")
+                tpl = next((t for t in (self.gesture_store.get("templates") or []) if t.get("id") == gid), None)
+                if tpl is not None:
+                    self._enroll_target_id = gid
+                    self._enroll_target_name = str(tpl.get("name") or gid)
+                    self._enroll_samples = []
+                    self._enroll_current_pts = []
+                    self._enroll_stroke_id = 0
+                    self.gestures_screen_active = False
+                    self.gesture_enroll_active = True
+                    return (True, True)
+            if action == "gesture_toggle":
+                gid = str(payload or "")
+                updated = gesture_engine.toggle_gesture_item(self.gesture_store, gid)
+                self.gesture_store = gesture_engine.save_gesture_store(self.gestures_path, updated)
+                return (True, False)
+            if action == "gesture_delete":
+                gid = str(payload or "")
+                updated = gesture_engine.delete_gesture_item(self.gesture_store, gid)
+                self.gesture_store = gesture_engine.save_gesture_store(self.gestures_path, updated)
+                self.last_action = i18n.t(self.ui_lang, "gesture_deleted", name=gid)
+                return (True, False)
+            return (False, False)
 
         if self.menu_screen_active:
             if kind != "tap":
@@ -1495,6 +1894,12 @@ class TouchDashboardApp:
                     self.ui_lang, "menu_charge_end_toast", mode=i18n.t(self.ui_lang, f"charge_mode_{nxt}")
                 )
                 return (True, False)
+            if action == "menu_open_gestures":
+                self.menu_screen_active = False
+                self.menu_submenu = "main"
+                self.gestures_screen_active = True
+                self.last_action = i18n.t(self.ui_lang, "gestures_title")
+                return (True, True)
             if action == "menu_reboot":
                 self._pending_reboot = True
                 self.running = False
@@ -1567,6 +1972,11 @@ class TouchDashboardApp:
                     self.last_action = f"Error: {exc}"
                 return (True, True)
             return (False, False)
+
+        if stroke_pts is not None:
+            custom_res = self._handle_custom_stroke(down_x, down_y, cur_x, cur_y, stroke_pts)
+            if custom_res is not None:
+                return custom_res
 
         num_views = max(1, len(self.views))
 
@@ -1685,7 +2095,7 @@ class TouchDashboardApp:
 
             service = "turn_on" if domain in ("scene", "script", "automation") else "toggle"
             try:
-                ha_client.call_service(self.cfg["HA_URL"], self.cfg["HA_TOKEN"], domain, service, eid)
+                self._call_ha_service_safe(domain, service, eid)
                 time.sleep(0.35)
                 self.states = ha_client.fetch_states(self.cfg["HA_URL"], self.cfg["HA_TOKEN"])
                 self.ha_sync_str = time.strftime("%H:%M:%S")
@@ -2113,6 +2523,14 @@ class TouchDashboardApp:
             down_y: Optional[int] = None
             btn_touch: Optional[int] = None
             drag_nodes: List[int] = []
+            stroke_pts: List[gesture_engine.Point] = []
+            pending_strokes: List[gesture_engine.Point] = []
+            pending_stroke_id = 0
+            pending_stroke_ts = 0.0
+            pending_down: Tuple[int, int] = (0, 0)
+            live_fl_active = False
+            live_fl_base = 0
+            live_fl_last_ts = 0.0
             last_action_ts = 0.0
             last_refresh_ts = time.time()
             last_keepalive_ts = time.time()
@@ -2143,6 +2561,8 @@ class TouchDashboardApp:
                     timeout = min(timeout, 1.0)
                 if self.lock_mode == "full" and self.is_lock_enabled() and self.is_unlocked() and not self.lock_screen_active:
                     timeout = min(timeout, max(1.0, self.unlocked_until - now_loop))
+                if pending_strokes:
+                    timeout = min(timeout, 0.25)
 
                 rlist, _, _ = select.select([fd, wake_r], [], [], timeout)
                 if not self.running:
@@ -2161,7 +2581,16 @@ class TouchDashboardApp:
                             last_refresh_ts = time.time()
 
                 if not rlist:
-                    if self.lock_mode == "full" and self.is_lock_enabled() and not self.is_unlocked() and not self.lock_screen_active:
+                    if pending_strokes and (time.time() - pending_stroke_ts) >= 0.75:
+                        pts_eval = list(pending_strokes)
+                        pdx, pdy = pending_down
+                        pending_strokes.clear()
+                        pending_stroke_id = 0
+                        redraw, flash = self.handle_gesture(pdx, pdy, int(pts_eval[-1][0]), int(pts_eval[-1][1]), stroke_pts=pts_eval)
+                        if redraw and self.running:
+                            self.render_current(flash=flash)
+                            last_refresh_ts = time.time()
+                    elif self.lock_mode == "full" and self.is_lock_enabled() and not self.is_unlocked() and not self.lock_screen_active:
                         self.lock_screen_active = True
                         self.lock_feedback_msg = ""
                         self.render_current(flash=True)
@@ -2225,6 +2654,33 @@ class TouchDashboardApp:
                                     hit = pattern_lock.hit_node(cx, cy, lock_layout)
                                     if hit is not None:
                                         drag_nodes = pattern_lock.append_node(drag_nodes, hit)
+                                elif not released:
+                                    if not stroke_pts or math.hypot(cx - stroke_pts[-1][0], cy - stroke_pts[-1][1]) >= 6.0:
+                                        if len(stroke_pts) < 256:
+                                            stroke_pts.append((float(cx), float(cy), 0))
+                                    # Live frontlight circle preview without redrawing E-Ink during drag
+                                    if (
+                                        not self.menu_screen_active
+                                        and not self.clients_screen_active
+                                        and not self.gestures_screen_active
+                                        and not self.gesture_enroll_active
+                                        and len(stroke_pts) >= 8
+                                        and any(
+                                            s.get("enabled", True) and s.get("kind") == "circle" and s.get("target") == "frontlight"
+                                            for s in (self.gesture_store.get("sliders") or [])
+                                        )
+                                        and (not self.is_lock_enabled() or self.is_unlocked())
+                                    ):
+                                        now_fl = time.time()
+                                        if (now_fl - live_fl_last_ts) >= 0.12:
+                                            circ_live = gesture_engine.analyze_circle_gesture(stroke_pts, min_sweep_deg=25.0)
+                                            if circ_live is not None:
+                                                if not live_fl_active:
+                                                    live_fl_active = True
+                                                    live_fl_base = get_frontlight()
+                                                delta_fl = int(round((circ_live["delta_pct"] / 100.0) * float(self.frontlight_max)))
+                                                set_frontlight(live_fl_base + delta_fl, self.frontlight_max)
+                                                live_fl_last_ts = now_fl
 
                                 if released:
                                     now = time.time()
@@ -2237,6 +2693,12 @@ class TouchDashboardApp:
                                     )
                                     seq_copy = list(drag_nodes)
                                     drag_nodes.clear()
+                                    stroke_copy = list(stroke_pts)
+                                    stroke_pts.clear()
+                                    if not stroke_copy:
+                                        stroke_copy = [(float(dx0), float(dy0), 0), (float(cx), float(cy), 0)]
+                                    was_live_fl = live_fl_active
+                                    live_fl_active = False
 
                                     if (now - last_action_ts) >= 0.30:
                                         last_action_ts = now
@@ -2244,8 +2706,39 @@ class TouchDashboardApp:
                                             if self.lock_screen_active:
                                                 redraw, flash = self._handle_lock_release(cx, cy, seq_copy)
                                                 lock_layout = pattern_lock.grid_layout(self.width, self.height) if self.lock_screen_active else None
+                                            elif was_live_fl:
+                                                cur_fl_v = get_frontlight()
+                                                self.last_action = i18n.t(self.ui_lang, "slider_updated", name="Frontlight", val=f"{cur_fl_v}/{self.frontlight_max}")
+                                                self._push_gesture_event_to_ha(
+                                                    {"kind": "slider", "gesture_id": "frontlight_circle", "name": "Frontlight", "value": cur_fl_v, "delta": cur_fl_v - live_fl_base}
+                                                )
+                                                redraw, flash = True, False
+                                            elif (
+                                                not self.menu_screen_active
+                                                and not self.clients_screen_active
+                                                and not self.gestures_screen_active
+                                                and not self.gesture_enroll_active
+                                                and self._has_multistroke_template()
+                                                and not gesture_engine.is_short_tap(stroke_copy)
+                                                and not gesture_engine.is_straight_horizontal_swipe(stroke_copy, swipe_px=float(self.swipe_px))
+                                                and self._find_tile_slider_hit(dx0, dy0) is None
+                                                and gesture_engine.analyze_circle_gesture(stroke_copy) is None
+                                            ):
+                                                if not pending_strokes:
+                                                    pending_down = (dx0, dy0)
+                                                sid_p = pending_stroke_id
+                                                for px, py, _ in stroke_copy:
+                                                    pending_strokes.append((px, py, sid_p))
+                                                pending_stroke_id += 1
+                                                pending_stroke_ts = now
+                                                redraw, flash = False, False
+                                                if gesture_engine.recognize_gesture(pending_strokes, self.gesture_store.get("templates") or []) is not None:
+                                                    pts_eval = list(pending_strokes)
+                                                    pending_strokes.clear()
+                                                    pending_stroke_id = 0
+                                                    redraw, flash = self.handle_gesture(pending_down[0], pending_down[1], cx, cy, stroke_pts=pts_eval)
                                             else:
-                                                redraw, flash = self.handle_gesture(dx0, dy0, cx, cy)
+                                                redraw, flash = self.handle_gesture(dx0, dy0, cx, cy, stroke_pts=stroke_copy)
                                                 lock_layout = pattern_lock.grid_layout(self.width, self.height) if self.lock_screen_active else None
                                         except Exception as exc:
                                             self.logger.exception("Unhandled error while handling touch gesture: %s", exc)

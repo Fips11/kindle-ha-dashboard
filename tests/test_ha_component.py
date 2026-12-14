@@ -85,7 +85,9 @@ class TestHaCustomComponent(unittest.TestCase):
         with open(services_path, "r", encoding="utf-8") as fh:
             srv_txt = fh.read()
         self.assertIn("push_ha_profile:", srv_txt)
-        for field in ("device_id:", "ha_url:", "ha_token:", "ha_dashboard_path:", "activate:"):
+        for srv_name in ("upsert_gesture:", "delete_gesture:", "import_gestures:", "export_gestures:"):
+            self.assertIn(srv_name, srv_txt)
+        for field in ("device_id:", "ha_url:", "ha_token:", "ha_dashboard_path:", "activate:", "gesture_id:", "item_type:", "store:"):
             self.assertIn(field, srv_txt)
 
     def test_all_python_files_compile(self) -> None:
