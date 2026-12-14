@@ -1,100 +1,108 @@
 # Kindle HA E-Ink Dashboard
 
-Touch dashboard for jailbroken Kindles (FW 5.x) with a matching Home Assistant integration.
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2025.9%2B-18BCF2.svg)](https://www.home-assistant.io/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-The Kindle fetches views, entity states, and history data directly from Home Assistant and renders them as grayscale PNGs via FBInk. You can switch pages by swiping or tapping, toggle lights, switches, or scenes right on the screen, tap charts to cycle between `6h`, `24h`, and `48h`, and tap the black top header bar to hide or show the bottom control buttons (freeing extra space for cards). Optionally, the Kindle announces itself over mDNS (`_kindle-ha._tcp.local.`) and exposes battery telemetry, frontlight controls, dashboard/page selection, sleep mode, and restart/configuration entities in Home Assistant.
+A local touch dashboard for jailbroken Kindles (FW 5.x) with a matching Home Assistant custom integration.
 
-<p>
-  <img src="docs/media/dashboard.jpg" alt="Kindle Paperwhite 2 running the Home Assistant E-Ink dashboard" width="300" />
-  <img src="docs/media/demo.gif" alt="Touch interaction demo on Kindle Paperwhite 2" width="300" />
+<p align="center">
+  <img src="docs/media/dashboard.jpg" alt="Kindle Paperwhite 2 running the Home Assistant E-Ink dashboard" width="320" />
+  <img src="docs/media/demo.gif" alt="Touch interaction demo on Kindle Paperwhite 2" width="320" />
 </p>
+
+The Kindle pulls Lovelace views, entity states, and history directly from Home Assistant and renders them as crisp grayscale PNGs via FBInk — no external browser or screenshot server required.
+
+---
+
+## Highlights
+
+- **Native Touch Control:** Swipe or tap to switch views, toggle lights, switches, and scenes, adjust supported entities with vertical drag gestures, and tap charts to cycle `6h` / `24h` / `48h`. Tap the top header bar to hide or show the bottom control bar.
+- **Zero-SSH Pairing:** Announces itself over mDNS (`_kindle-ha._tcp.local.`) for automatic discovery in Home Assistant, and lets you push your Home Assistant URL and Long-Lived Access Token straight from the HA UI.
+- **Low-Power Sleep Display Mode:** Switch to a second dashboard using `rtcwake` deep sleep while still pushing battery/signal telemetry on every wakeup and waking instantly via the power button.
+- **Custom `$P` Gestures & Sliders:** Train multi-stroke gestures right on the Kindle to trigger Home Assistant events/services, refresh data, or enter sleep mode.
+- **Full Home Assistant Integration:** Exposes battery/system telemetry, frontlight brightness, view/dashboard switching, charger triggers, 3x3 pattern lock, and one-click LAN app updates.
+- **Bilingual UI:** Built-in English (`en`) and German (`de`) support on both the Kindle and Home Assistant.
+
+## Table of Contents
+
+- [Requirements](#requirements)
+- [Quick Start](#quick-start)
+  - [1. Install on the Kindle](#1-install-on-the-kindle)
+  - [2. Install the Home Assistant Integration](#2-install-the-home-assistant-integration)
+  - [3. Connect & Push Home Assistant Credentials](#3-connect--push-home-assistant-credentials)
+  - [4. Choose or Create a Dashboard](#4-choose-or-create-a-dashboard)
+- [Home Assistant Entities & Actions](#home-assistant-entities--actions)
+- [Features in Detail](#features-in-detail)
+  - [Sleep Display Mode (2nd Dashboard)](#sleep-display-mode-2nd-dashboard)
+  - [Gestures & Continuous Controls](#gestures--continuous-controls)
+  - [3x3 Pattern Lock](#3x3-pattern-lock)
+  - [In-App Menu, Language & IP Access Control](#in-app-menu-language--ip-access-control)
+  - [Remote App Updates from Home Assistant](#remote-app-updates-from-home-assistant)
+- [Device Compatibility & Overrides](#device-compatibility--overrides)
+- [Security Notes](#security-notes)
+- [Repository Layout, Tests & Logs](#repository-layout-tests--logs)
+- [License](#license)
+
+---
 
 ## Requirements
 
-On the Kindle (FW 5.x):
-- Jailbreak, hotfix, KUAL, and MRPI: follow the model and firmware guides in the [Kindle Modding Wiki](https://kindlemodding.org/). Additional `.bin` packages go into `/mnt/us/mrpackages` and are installed via `;log mrpi` in the Kindle search bar.
-- NiLuJe Python 3 (`/mnt/us/python3`, provides Pillow, requests, certifi, and libevdev) and USBNetwork (bundles `fbink` with `Image=Yes` and optional SSH access): grab both from the [Snapshots of NiLuJe's hacks](https://www.mobileread.com/forums/showthread.php?t=225030) thread on MobileRead.
-- For troubleshooting, device-specific questions, or standalone FBInk builds, check the [MobileRead Kindle Developer's Corner](https://www.mobileread.com/forums/forumdisplay.php?f=150) and [NiLuJe/FBInk](https://github.com/NiLuJe/FBInk). You can check image support on the device with `fbink -v`.
+### Kindle (Firmware 5.x)
 
-In Home Assistant (2025.9 or newer):
-- A Long-Lived Access Token created under `Profile -> Security -> Long-Lived Access Tokens`, ideally for a dedicated non-admin user.
-- Any Lovelace dashboard (you can use the default `Overview` dashboard or create a dedicated `kindle-dashboard` under `Settings -> Dashboards`).
-- Optionally [HACS](https://hacs.xyz/) if you want to install the custom integration through the Home Assistant UI instead of copying files via SSH.
+- **Jailbreak, Hotfix, KUAL, and MRPI:** Follow the model-specific guides on the [Kindle Modding Wiki](https://kindlemodding.org/). Place `.bin` packages in `/mnt/us/mrpackages` and install them by typing `;log mrpi` in the Kindle search bar.
+- **NiLuJe Python 3 & USBNetwork:** Download both from the [Snapshots of NiLuJe's hacks](https://www.mobileread.com/forums/showthread.php?t=225030) thread on MobileRead:
+  - Python 3 (`/mnt/us/python3`) provides `Pillow`, `requests`, `certifi`, and `libevdev`.
+  - USBNetwork provides `fbink` (with `Image=Yes`) and optional SSH access. Verify image support on the Kindle with `fbink -v`.
+- For device-specific troubleshooting or standalone FBInk builds, see the [MobileRead Kindle Developer's Corner](https://www.mobileread.com/forums/forumdisplay.php?f=150) and [NiLuJe/FBInk](https://github.com/NiLuJe/FBInk).
 
-## Device Compatibility
+### Home Assistant (2025.9 or newer)
 
-Resolution, fonts, touch device, and Wi-Fi interface are detected automatically at startup:
-- Screen size and device model come from `fbink -e` (falling back to `fb0` or `758x1024`). Layout, fonts, and swipe thresholds scale proportionally for displays like `600x800`, `758x1024`, `1072x1448`, and `1264x1680`.
-- Touch events run via `libevdev` on the detected `/dev/input/event*` node with coordinate scaling (whether 1:1 or normalized e.g. `0..4095`).
-- Fonts are loaded from `extensions/ha_dashboard/fonts/`, KOReader (`/mnt/us/koreader/fonts/noto/`), or the stock Kindle fonts in `/usr/java/lib/fonts/`.
-- Battery stats are read via `gasgauge-info` or `/sys/class/power_supply/`.
+- A **Long-Lived Access Token** (`Profile -> Security -> Long-Lived Access Tokens`), ideally created for a dedicated non-admin user.
+- Any Lovelace dashboard (the default `Overview` dashboard works, or create a dedicated `kindle-dashboard`).
+- Optionally [HACS](https://hacs.xyz/) for UI-based installation and updates.
 
-If auto-detection needs tuning on a specific model, you can override `FBINK_BIN`, `TOUCH_DEVICE`, `SCREEN_WIDTH`, `SCREEN_HEIGHT`, and `FRONTLIGHT_MAX` in `config.sh`.
+---
 
-## Repository Layout
+## Quick Start
 
-- `extensions/ha_dashboard/` goes onto the Kindle at `/mnt/us/extensions/ha_dashboard/`
-- `custom_components/kindle_ha_dashboard/` is the Home Assistant custom integration (HACS-compatible)
-- `scripts/` holds installers for USB, SSH, autostart, and Home Assistant (`.ps1` for Windows and `.sh` for Linux/macOS)
-- `system/upstart/ha-dashboard.conf` is the Upstart autostart service template for the Kindle
-- `.env.example` provides a template for local hosts and tokens (`.env` is git-ignored)
+### 1. Install on the Kindle
 
-## Language
+`extensions/ha_dashboard/config.sh` ships without credentials. For repeat SSH deployments, copy `.env.example` to `.env` (git-ignored) and fill in your hosts and tokens, or pass flags directly on the CLI.
 
-The Kindle display defaults to English (`UI_LANG="en"`) and supports switching between English (`en`) and German (`de`) at runtime:
-
-- In Home Assistant via the `Display language` (`Anzeigesprache`) select entity (`en` / `de`).
-- Inside the in-app `Menu -> Options -> Language`.
-- Over SSH or terminal:
-
-```sh
-/mnt/us/extensions/ha_dashboard/bin/dashboard.sh set_lang de
-/mnt/us/extensions/ha_dashboard/bin/dashboard.sh set_lang en
-```
-
-Home Assistant integration dialogs and entity names follow your Home Assistant profile language (`en` and `de` translations included).
-
-## Kindle Installation
-
-The `config.sh` file in this repository contains no credentials. If you deploy regularly, copy `.env.example` to `.env` and set your host and token there, or pass them directly as CLI parameters.
-
-### Over USB (no SSH required)
+#### Option A: Over USB (No SSH Required)
 
 Connect the Kindle in USB Mass Storage mode and run the installer for your OS:
 
-Windows:
 ```powershell
+# Windows
 powershell -ExecutionPolicy Bypass -File .\scripts\install_usb.ps1 -EnableAutostartFlag
 ```
 
-Linux / macOS:
 ```bash
+# Linux / macOS
 ./scripts/install_usb.sh --enable-autostart-flag
 ```
 
-The Kindle drive or mount point is detected automatically (pass `-KindleDrive E:` or `--mount /path` if needed). Eject the Kindle safely afterward and open KUAL -> `HA Dashboard`.
+The Kindle drive/mount point is detected automatically (override with `-KindleDrive E:` or `--mount /path` if needed). Eject safely and launch **KUAL -> HA Dashboard**.
 
-### Over SSH
+#### Option B: Over SSH
 
-Windows:
 ```powershell
+# Windows
 powershell -ExecutionPolicy Bypass -File .\scripts\install_ssh.ps1 -KindleHost 192.168.1.50 -EnvFile .\.env -InstallUpstart -RestartTouch
 ```
 
-Linux / macOS:
 ```bash
+# Linux / macOS
 ./scripts/install_ssh.sh --host 192.168.1.50 --env-file ./.env --install-upstart --restart-touch
 ```
 
-When updating an already configured Kindle, pass `-KeepConfig` (PowerShell) or `--keep-config` (Bash) to preserve your existing `config.sh` on the device.
+> **Updating an existing setup:** Pass `-KeepConfig` (PowerShell) or `--keep-config` (Bash) to preserve your on-device `config.sh`.
 
-### Setting Up Boot Autostart Later
+#### Enabling Boot Autostart Later
 
-If you installed over USB, you can enable the Upstart autostart service directly on the device:
-
-Inside the dashboard, open `Menu -> Options -> Install Boot Service` (runs `/mnt/us/extensions/ha_dashboard/bin/install_autostart.sh install` and remounts `/` read-only immediately afterward).
-
-You can also run it remotely via SSH:
+If you installed over USB, you can install the Upstart boot service directly on the Kindle via **`Menu -> Options -> Install Boot Service`** (runs `install_autostart.sh install` and immediately remounts `/` read-only), or remotely via SSH:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1 -KindleHost 192.168.1.50 -Action install
@@ -104,155 +112,202 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1 -Kindle
 ./scripts/install_autostart.sh --host 192.168.1.50 --action install
 ```
 
-## Installing & Setting Up in Home Assistant
+---
 
-### 1. Install the Integration
+### 2. Install the Home Assistant Integration
 
-Via HACS:
-1. Open `HACS` in Home Assistant and search for `Kindle HA E-Ink Dashboard`.
+#### Via HACS (Recommended)
+
+1. Open **HACS** in Home Assistant and search for **Kindle HA E-Ink Dashboard**.
+   - If it is not listed in the default store yet, open **HACS -> Custom repositories**, add `https://github.com/Fips11/kindle-ha-dashboard` as category **Integration**, and search again.
 2. Download the integration and restart Home Assistant.
 
-If it does not appear in the HACS search yet, add it as a custom repository:
-1. Open `HACS -> Custom repositories` and add `https://github.com/Fips11/kindle-ha-dashboard` with category `Integration`.
-2. Download `Kindle HA E-Ink Dashboard` and restart Home Assistant.
+#### Via SSH (Manual Deploy)
 
-Or copy it directly via SSH:
 ```powershell
+# Windows
 powershell -ExecutionPolicy Bypass -File .\scripts\deploy_ha_component.ps1 -HaHost homeassistant.local -User root
 ```
+
 ```bash
+# Linux / macOS
 ./scripts/deploy_ha_component.sh --host homeassistant.local --user root
 ```
 
-### 2. Connect the Kindle
+---
 
-1. Start the app on the Kindle (`KUAL -> HA Dashboard`).
-2. In Home Assistant, open `Settings -> Devices & services`:
-   - On the same subnet, the Kindle appears automatically under `Discovered` via mDNS (`_kindle-ha._tcp.local.`). Click `Configure` to accept it.
-   - You can also click `+ Add integration -> Kindle HA E-Ink Dashboard`. The setup dialog scans mDNS for Kindles on your LAN and lists them for selection, with a manual IP option (`port 8099`) for VPN or cross-VLAN setups.
-   - Leave `API Token (optional)` empty unless you explicitly set `API_TOKEN` in `config.sh` on the Kindle.
+### 3. Connect & Push Home Assistant Credentials
 
-### 3. Push Home Assistant URL, Token, and Dashboard
+1. Launch **KUAL -> HA Dashboard** on the Kindle.
+2. In Home Assistant, open **Settings -> Devices & services**:
+   - **Same subnet:** The Kindle appears automatically under **Discovered** via mDNS (`_kindle-ha._tcp.local.`). Click **Configure**.
+   - **Manual / cross-VLAN / VPN:** Click **+ Add integration -> Kindle HA E-Ink Dashboard** and select a discovered Kindle or enter its IP address manually (default port `8099`).
+   - Leave `API Token (optional)` empty unless you explicitly configured `API_TOKEN` in `config.sh`.
+3. Push a Home Assistant access token to the Kindle (no SSH needed):
+   - Create a **Long-Lived Access Token** under **Profile -> Security -> Long-Lived Access Tokens** (ideally for a dedicated non-admin user).
+   - Open **Settings -> Devices & services -> Kindle HA E-Ink Dashboard -> Configure**.
+   - Confirm the prefilled **Home Assistant URL** (auto-detected LAN IPv4 address, since Kindle BusyBox cannot resolve `.local` hostnames), paste the token, select your dashboard, and keep **Activate immediately on Kindle** enabled.
 
-Home Assistant can already read telemetry and control the Kindle after step 2. To let the Kindle fetch dashboards and toggle entities from Home Assistant, push a Long-Lived Access Token once (no SSH needed):
+The token is written directly to `/mnt/us/extensions/ha_dashboard/ha_profiles.json` on the Kindle and is **never** saved in Home Assistant options or logged in the HA recorder/history. You can also push profiles from automations via `kindle_ha_dashboard.push_ha_profile` or over SSH:
 
-1. Create a Long-Lived Access Token in Home Assistant under `Profile -> Security -> Long-Lived Access Tokens` (ideally using a dedicated non-admin user).
-2. Open `Settings -> Devices & services -> Kindle HA E-Ink Dashboard` (or click `Kindle HA E-Ink Dashboard >` at the top left of the Kindle device page) and click `Configure`.
-3. Verify the prefilled `Home Assistant URL` (the integration auto-detects the LAN IPv4 address because Kindle BusyBox cannot resolve `.local` names), paste your token, pick a dashboard from the dropdown, and keep `Activate immediately on Kindle` enabled.
+```bash
+ssh -p 22 root@192.168.1.50 "/mnt/us/extensions/ha_dashboard/bin/dashboard.sh add_ha [http://192.168.1.60:8123](http://192.168.1.60:8123) YOUR_LONG_LIVED_TOKEN kindle-dashboard"
+```
 
-The token is sent straight to `/mnt/us/extensions/ha_dashboard/ha_profiles.json` on the Kindle and is never saved in Home Assistant options or logged in the HA recorder/history (which is why it lives under `Configure` rather than as a text entity on the device page). Administrators can also trigger the same push from automations using the admin-only `kindle_ha_dashboard.push_ha_profile` action.
+---
 
 ### 4. Choose or Create a Dashboard
 
-You can switch dashboards at any time using the `Dashboard` dropdown entity on the Kindle device page (including the built-in `Overview (lovelace)` dashboard). For an E-Ink-friendly layout, creating a dedicated dashboard works best:
+Switch dashboards at any time using the **Dashboard** dropdown entity in Home Assistant (including the built-in `Overview` dashboard). For the cleanest E-Ink layout, create a dedicated dashboard:
 
-1. Open `Settings -> Dashboards -> + Add Dashboard -> New dashboard from scratch`.
-2. Enter a title (for example `Kindle`) and URL path `kindle-dashboard`, then click `Create`.
-3. Open the new dashboard and click the edit pencil icon. Every view tab (`+`) becomes a swipeable page and top tab on the Kindle.
-4. Add cards using the supported types: `tile`, `button`, `light`, `entity`, `gauge`, `entities`, `glance`, `heading`, `history-graph`, `statistics-graph`, and `sensor` (`graph: line`). Aim for 4 to 8 tiles or 1 to 2 charts per view so everything fits cleanly without scrolling.
-5. Select the dashboard in Home Assistant (or tap `Refresh` on the Kindle) to load the changes immediately.
+1. Open **Settings -> Dashboards -> + Add Dashboard -> New dashboard from scratch**.
+2. Set a title (e.g. `Kindle`) and URL path `kindle-dashboard`, then click **Create**.
+3. Edit the dashboard — every view tab (`+`) becomes a swipeable page and top tab on the Kindle.
+4. Add supported cards: `tile`, `button`, `light`, `entity`, `gauge`, `entities`, `glance`, `heading`, `history-graph`, `statistics-graph`, and `sensor` (`graph: line`). Aim for **4–8 tiles** or **1–2 charts** per view so content fits cleanly without scrolling.
+5. Select the dashboard in Home Assistant (or tap **Refresh** on the Kindle) to apply immediately.
 
-### Home Assistant Entities
+---
 
-Once connected, the integration creates one device with 28 entities:
+## Home Assistant Entities & Actions
 
-- Controls: `View`, `Dashboard`, `Sleep display dashboard`, `Sleep display mode`, `Frontlight` (on/off and brightness), `Frontlight brightness` (direct `0..24` slider), `Refresh now`, and `Lock now`.
-- Sensors: `Battery` (`%`), `Battery voltage` (`mV`), `Battery current` (`mA`), `Charging`, `Wi-Fi signal`, `Active view`, `Last sync`, `Last seen` (timestamp of last poll or sleep-wakeup telemetry push), `IP address`, `Dashboard active`, and `Pattern lock`.
-- Configuration & Updates: `Refresh interval`, `Sleep display interval`, `Display language` (`en`/`de`), `Lock mode`, `Lock timeout`, `Autostart`, `Full E-Ink refresh`, `Restart` (triggers a clean system reboot on the Kindle), and `Kindle app` (native Home Assistant `Update` entity that pushes the bundled Kindle app update locally over LAN).
+Once paired, the integration registers one Home Assistant device with the following entities:
 
-#### Hardware Sensors Across Kindle Models
+| Category | Entities |
+| :--- | :--- |
+| **Controls** | `View` (select), `Dashboard` (select), `Frontlight` (light), `Frontlight brightness` (number, `0–24`), `Sleep display mode` (switch), `Sleep display dashboard` (select), `Refresh now` (button), `Lock now` (button), `Gesture` (event: `gesture` / `slider`) |
+| **Telemetry & Diagnostics** | `Battery` (`%`), `Battery voltage` (`mV`), `Battery current` (`mA`), `Battery capacity` (`mAh`), `Battery temperature` (`°C`), `Battery charge cycles`, `Charging` (binary), `Wi-Fi signal`, `Free storage` (`MB`), `Memory usage` (`%`), `System uptime`, `Active view`, `Operating mode` (`interactive` / `sleep` / `offline`), `Last sync`, `Last seen`, `IP address`, `Dashboard active` (binary), `Cover` (binary, Hall sensor), `Pattern lock` (binary) |
+| **Configuration & Updates** | `Refresh interval` (`30–3600 s`), `Sleep display interval` (`60–86400 s`), `Display language` (`en` / `de`), `Lock mode` (`off` / `control` / `full`), `Lock timeout` (`15–600 s`), `When charging starts`, `When charging ends`, `Autostart` (switch), `Full E-Ink refresh` (button), `Restart` (button), `Kindle app` (update) |
 
-What telemetry a Kindle can expose depends on the hardware generation:
+### Admin Actions (Services)
 
-- Available on most Kindles (`gasgauge-info`, `sysfs`, `lipc`): battery percentage, voltage (`mV`), charge/discharge current (`mA`), remaining capacity (`mAh`), battery temperature (`C`, from `gasgauge-info -k` or `power_supply/temp`), SoC thermal zones, Wi-Fi signal strength, free `/mnt/us` storage, RAM usage, uptime, and magnetic cover/Hall sensor state (where present).
-- Model-specific hardware sensors on newer or specialized Kindles: ambient light sensor (Voyage, Oasis, Paperwhite Signature Edition), warm/amber frontlight channel (Oasis 3, Paperwhite 5, Scribe), and accelerometer/orientation (Oasis, Scribe). Non-frontlight models such as the Kindle 4 do not have frontlight hardware.
-- Currently the integration exposes battery `%`/`mV`/`mA`, charging, Wi-Fi signal, frontlight, and `Last seen` directly; remaining capacity, temperatures, Hall cover state, and model-specific sensors are planned with capability-based discovery so Home Assistant only creates entities supported by the connected device.
+| Action | Purpose |
+| :--- | :--- |
+| `kindle_ha_dashboard.push_ha_profile` | Push a Home Assistant URL, token, and dashboard path directly to `ha_profiles.json`. |
+| `kindle_ha_dashboard.upsert_gesture` | Create or update a `$P` gesture template or continuous slider. |
+| `kindle_ha_dashboard.delete_gesture` | Delete a gesture template or slider by ID. |
+| `kindle_ha_dashboard.import_gestures` | Replace the Kindle's `gestures.json` store from JSON. |
+| `kindle_ha_dashboard.export_gestures` | Return the Kindle's current `gestures.json` store. |
 
-## Sleep Display Mode (2nd Dashboard)
+### Hardware Telemetry Notes
 
-Besides the interactive touch dashboard (which stays awake via a 60-second `powerd` keepalive for instant touch and Home Assistant control), you can configure a second dashboard for low-power display-only use with `rtcwake` deep sleep:
+- Reported sensors reflect actual hardware readings (`gasgauge-info`, `sysfs`, `/proc`, and Hall sensor); metrics unsupported by a given Kindle model report `unknown` rather than fabricated values.
+- Magnetic cover changes are pushed immediately as `kindle_ha_dashboard_cover` events in addition to regular status polls.
+- Ambient light, extra SoC temperature sensors, warm/amber frontlight channels, and accelerometer/orientation sensors are not currently exposed.
 
-- Pick the second dashboard in Home Assistant via the `Sleep display dashboard` (`Schlaf-Dashboard`) dropdown and set the wakeup interval with `Sleep display interval` (60 to 86400 s). You can also set `SLEEP_DASHBOARD_PATH`, `SLEEP_INTERVAL_SEC`, `SLEEP_GRACE_SEC` (default `20` s), `SLEEP_FRONTLIGHT_LEVEL` (default `0`), and `AUTOSTART_MODE="sleep"` in `config.sh`.
-- Toggle it from Home Assistant with the `Sleep display mode` (`Schlaf-Modus`) switch, from the in-app `Menu -> Sleep Display (Low Power)`, or over SSH with `dashboard.sh sleep_start`.
-- On initial entry into Sleep Display mode, the Kindle waits `SLEEP_GRACE_SEC` (default 20 seconds) before its first `rtcwake` suspend so you cannot accidentally lock yourself out.
-- Fast RTC wakeup cycles + battery telemetry push: `Sleep display mode`, `Sleep display dashboard`, and `Sleep display interval` stay editable in Home Assistant even while the Kindle is asleep. On each scheduled wakeup, the Kindle connects Wi-Fi, pushes its current battery and signal telemetry to Home Assistant (`kindle_ha_dashboard_telemetry` event, updating `Battery` and `Last seen` so battery values stay permanently visible during sleep instead of turning unavailable), checks whether `Sleep display mode` was turned off (switching straight back to the interactive dashboard if so), and otherwise refreshes the second dashboard and goes straight back to `rtcwake` sleep without waiting another 20 seconds.
-- Press the power button at any time during `rtcwake` sleep to wake the Kindle early: it detects the manual wakeup, exits Sleep Display mode automatically, and returns straight to the interactive touch dashboard (and Home Assistant syncs the `Sleep display mode` switch back to off).
+---
 
-## 3x3 Pattern Lock
+## Features in Detail
 
-You can enable an Android-style 3x3 touch pattern lock (`LOCK_MODE="off"` by default so you do not lock yourself out). Patterns require at least 4 nodes on the 3x3 grid (`1` top-left through `9` bottom-right); intermediate unvisited nodes along a straight line are included automatically.
+### Sleep Display Mode (2nd Dashboard)
 
-Set or clear the pattern on the device or via SSH (only a salted SHA-256 hash is stored in `config.sh`):
+In interactive mode, the Kindle stays awake via a 60-second `powerd` keepalive for instant touch response and HA control. For ultra-low-power wall displays, enable **Sleep Display Mode**:
 
-- On the Kindle under `Menu -> Options -> Set Pattern (3x3)`, draw the pattern twice to confirm (the dashboard restarts automatically afterward). Use `Remove Pattern` in the same menu to clear it.
-- Over SSH or terminal:
+- **Configure:** Pick a second dashboard via `Sleep display dashboard` and set `Sleep display interval` (`60–86400 s`) in Home Assistant, or configure `SLEEP_DASHBOARD_PATH`, `SLEEP_INTERVAL_SEC`, `SLEEP_GRACE_SEC` (default `20 s`), `SLEEP_FRONTLIGHT_LEVEL` (default `0`), `SLEEP_MODE` (`rtcwake` or `active`), and `AUTOSTART_MODE="sleep"` in `config.sh`.
+- **Activate:** Toggle `Sleep display mode` in Home Assistant, tap `Menu -> Sleep Display (Low Power)` on the Kindle, or run `dashboard.sh sleep_start` over SSH. On initial entry, the Kindle waits `SLEEP_GRACE_SEC` before its first `rtcwake` suspend so you cannot accidentally lock yourself out.
+- **Persistent Telemetry & Remote Wakeup:** `Sleep display mode`, `Sleep display dashboard`, and `Sleep display interval` remain editable while the Kindle sleeps. On each scheduled RTC wakeup, the Kindle connects Wi-Fi, pushes current battery/signal stats (`kindle_ha_dashboard_telemetry`, keeping battery sensors visible instead of `unavailable`), checks whether sleep mode was disabled in HA (returning immediately to interactive mode if so), and otherwise refreshes the display and goes straight back to `rtcwake` sleep without waiting the grace period again.
+- **Instant Manual Wakeup:** Press the Kindle power button during `rtcwake` sleep to exit Sleep Display mode immediately, return to the interactive dashboard, and sync the HA switch back to `off`.
+- **Charger Triggers:** Configure `ON_CHARGE_START` (`wake_interactive`, `sync_only`, `ignore`) and `ON_CHARGE_END` (adds `sleep`) either in Home Assistant or `config.sh`.
 
-```sh
-/mnt/us/extensions/ha_dashboard/bin/dashboard.sh set_pattern 1-2-3-6-9
-/mnt/us/extensions/ha_dashboard/bin/dashboard.sh clear_pattern
-```
+### Gestures & Continuous Controls
 
-Use `LOCK_MODE` in `config.sh` or Home Assistant (`Lock mode`, `Lock timeout`, `Lock now`, `Pattern lock`) to configure behavior:
+Open **`Menu -> Options -> Gestures & Sliders`** on the Kindle to record and manage custom multi-stroke `$P` gestures (saved to `/mnt/us/extensions/ha_dashboard/gestures.json` after at least 2 samples). Short taps and horizontal page-turn swipes remain reserved for navigation.
 
-- `off`: No lock (default).
-- `control`: Dashboard stays visible, while switches, frontlight buttons, `IPs`, and Exit prompt for the pattern and stay unlocked for `LOCK_TIMEOUT_SEC` (15 to 600 s, default 60 s).
-- `full`: Covers the whole display with the lock screen once the timeout expires.
+- **Gesture actions:** Emit a `kindle_ha_dashboard_gesture` event, call any Home Assistant service with optional `service_data`, refresh the dashboard, or enter Sleep Display mode.
+- **Continuous sliders:** Vertical drags on supported cards adjust `light`, `climate`, `cover`, `fan`, `media_player`, `number`, and `input_number` entities directly and refresh state afterward.
+- **Limits:** Up to `32` gesture templates, `16` sliders, `5` samples per template, and `256` points per sample.
 
-Five wrong attempts trigger a 30-second lockout.
+### 3x3 Pattern Lock
 
-## In-App Menu & Clients
+Optional Android-style 3x3 pattern lock (`LOCK_MODE="off"` by default). Patterns require at least 4 nodes (`1` top-left to `9` bottom-right; unvisited intermediate nodes on a straight line are included automatically) and are stored as salted SHA-256 hashes in `config.sh`.
 
-KUAL only shows a single `HA Dashboard` launch entry. All controls and settings live inside the built-in `Menu` button in the bottom control bar:
+- **Configure on-device:** `Menu -> Options -> Set Pattern (3x3)` (draw twice to confirm) or `Remove Pattern`.
+- **Configure via SSH:**
+  ```sh
+  /mnt/us/extensions/ha_dashboard/bin/dashboard.sh set_pattern 1-2-3-6-9
+  /mnt/us/extensions/ha_dashboard/bin/dashboard.sh clear_pattern
+  ```
+- **Modes (`LOCK_MODE` / HA `Lock mode`):**
+  - `off` — No lock (default).
+  - `control` — Dashboard stays visible; entity actions, `IPs`, and `Exit` prompt for the pattern and stay unlocked for `LOCK_TIMEOUT_SEC` (`15–600 s`, default `60 s`).
+  - `full` — Covers the entire screen with the lock screen after timeout.
+- Five consecutive wrong attempts trigger a 30-second lockout.
 
-- Main menu: return to the dashboard, start `Sleep Display (Low Power)`, run `Update Sleep Display Once` (renders the second dashboard once without entering deep sleep), open `Clients & HA Hosts (IPs)`, open `Options`, or exit completely back to KUAL.
-- Options submenu: toggle language (`EN`/`DE`), bottom control bar, autostart flag, Upstart boot service (`Install`/`Installed`), 3x3 pattern setup/removal, lock mode (`off`/`control`/`full`), `Remote Update` (`ON`/`OFF` opt-in for Home Assistant app pushes), or restart the Kindle.
-- While the in-app menu or Options submenu is open, the local HTTP API (`:8099`), mDNS, and 60-second keepalive remain active so Home Assistant can still read telemetry and switch the Kindle straight back to a dashboard view.
+### In-App Menu, Language & IP Access Control
 
-Tap `IPs` in the bottom control bar (or inside `Menu`) to see every IP address that has contacted the Kindle HTTP API (`:8099`) alongside your saved Home Assistant hosts.
+KUAL shows a single `HA Dashboard` entry; everything else lives inside the bottom bar's **`Menu`** button (the HTTP API on `:8099`, mDNS, and keepalive stay active while menus are open):
 
-- Switch between `Blacklist` (allow all except blocked IPs, default) and `Allowlist` (only approved IPs may connect; blocked clients get HTTP `403`).
-- Tap `Block` or `Allow` next to any client IP. Changes take effect immediately and are saved to `config.sh` (`IP_FILTER_MODE`, `ALLOWED_IPS`, `BLOCKED_IPS`).
-- Tap `Use HA` next to any known IP to point the Kindle dashboard to that Home Assistant instance right away.
+- **Main Menu:** Return to dashboard, start `Sleep Display (Low Power)`, run `Update Sleep Display Once`, open `Clients & HA Hosts (IPs)`, open `Options`, or exit back to KUAL.
+- **Options:** Toggle display language (`EN`/`DE`), bottom control bar visibility, autostart flag, Upstart boot service, 3x3 pattern lock, lock mode, charger actions, `Remote Update` (`ON`/`OFF`), gestures/sliders, or reboot the Kindle.
+- **Language via CLI:**
+  ```sh
+  /mnt/us/extensions/ha_dashboard/bin/dashboard.sh set_lang de
+  /mnt/us/extensions/ha_dashboard/bin/dashboard.sh set_lang en
+  ```
+- **Clients & HA Hosts (`IPs`):** View every IP that has contacted `:8099` alongside saved Home Assistant profiles:
+  - Toggle between `Blacklist` (default; allow all except blocked) and `Allowlist` (approved IPs only; others receive HTTP `403`), and `Block`/`Allow` individual IPs (saved to `IP_FILTER_MODE`, `ALLOWED_IPS`, `BLOCKED_IPS`).
+  - Tap **`Use HA`** next to any saved Home Assistant profile to switch `HA_URL`, `HA_TOKEN`, and dashboard path in a single tap.
 
-Because each Home Assistant instance uses its own access token, you can push a server profile straight from Home Assistant without SSH:
+### Remote App Updates from Home Assistant
 
-- Open **Settings -> Devices & Services -> Kindle HA E-Ink Dashboard -> Configure**, enter your Long-Lived Access Token (the local IPv4 URL is prefilled), and choose whether to activate immediately or just save it for switching on the Kindle.
-- Or call the action `kindle_ha_dashboard.push_ha_profile` from Developer Tools / automations.
+Whenever you update the integration (via HACS or SSH), Home Assistant compares the bundled Kindle extension (`kindle_bundle.tar.gz`, built deterministically by `scripts/build_bundle.py` and verified byte-for-byte in CI) against the Kindle's `sw_version` and surfaces a native **`Kindle app`** update entity when a newer release is available:
 
-You can also add profiles over SSH (your active `config.sh` server is saved automatically on startup):
-```bash
-ssh -p 22 root@192.168.1.50 "/mnt/us/extensions/ha_dashboard/bin/dashboard.sh add_ha http://192.168.1.60:8123 YOUR_LONG_LIVED_TOKEN kindle-dashboard"
-```
+1. On the Kindle, enable **`Menu -> Options -> Remote Update`** (`ALLOW_REMOTE_UPDATE=1`, off by default).
+2. In Home Assistant, click **Install** on the `Kindle app` update entity.
+3. Home Assistant pushes the archive over LAN (`POST /api/update`) with its SHA-256 checksum. The Kindle verifies the checksum, runs Python/JSON/shell syntax checks in a staging directory, preserves `config.sh`, `ha_profiles.json`, `gestures.json`, and `autostart`, swaps files atomically (with automatic rollback on failure), and restarts the dashboard.
 
-All saved profiles live in `/mnt/us/extensions/ha_dashboard/ha_profiles.json` on the Kindle (never persisted in Home Assistant's options storage). Once a profile is stored, tapping `Use HA` on that IP switches `HA_URL`, `HA_TOKEN`, and the dashboard path in one tap.
+---
 
-## Pushing Kindle App Updates from Home Assistant
+## Device Compatibility & Overrides
 
-Whenever you update this integration in HACS (or copy a new version into `custom_components/kindle_ha_dashboard/`), Home Assistant compares the bundled Kindle extension (`kindle_bundle.tar.gz`, built deterministically from `extensions/ha_dashboard/` by `scripts/build_bundle.py` and verified byte-for-byte in CI tests) against the Kindle's reported `sw_version` and shows a native `Update` entity (`Kindle app`) whenever a newer version is available.
+Display dimensions, touch input, fonts, and Wi-Fi interface are auto-detected at startup:
 
-1. On the Kindle, open `Menu -> Options` and turn on `Remote Update` (`ALLOW_REMOTE_UPDATE=1`, disabled by default).
-2. In Home Assistant, click `Install` on the Kindle's `Kindle app` update entity.
-3. Home Assistant uploads the bundled `.tar.gz` over LAN (`POST /api/update`) with its SHA-256 checksum. The Kindle verifies the checksum, checks Python/JSON/shell syntax in a temporary staging folder, keeps `config.sh`, `ha_profiles.json`, and `autostart` untouched, installs the updated files atomically (rolling back automatically if any write fails), and restarts the dashboard automatically.
+- **Display:** Probed via `fbink -e` (falling back to `fb0` or `758x1024`). Layouts, fonts, and swipe thresholds scale proportionally across screens such as `600x800`, `758x1024`, `1072x1448`, and `1264x1680`.
+- **Touch:** Handled via `libevdev` on the detected `/dev/input/event*` node with automatic coordinate scaling (`1:1` or normalized ranges such as `0..4095`).
+- **Fonts:** Loaded from `extensions/ha_dashboard/fonts/`, KOReader (`/mnt/us/koreader/fonts/noto/`), or stock Kindle fonts (`/usr/java/lib/fonts/`).
+- **Power:** Battery metrics read from `gasgauge-info` or `/sys/class/power_supply/`.
+
+If auto-detection needs tuning on a specific model, override `FBINK_BIN`, `TOUCH_DEVICE`, `SCREEN_WIDTH`, `SCREEN_HEIGHT`, or `FRONTLIGHT_MAX` in `config.sh`.
+
+---
 
 ## Security Notes
 
-- `HA_TOKEN` is stored in plain text on the Kindle USB partition (`/mnt/us/extensions/ha_dashboard/config.sh`). Create a dedicated non-admin Home Assistant user and use its token.
-- Do not expose port `8099` to the internet. On shared networks, set an `API_TOKEN` in `config.sh` and enter the same token when adding the integration (`POST /api/control` and `POST /api/update` both validate it; `GET /api/status` remains open for discovery).
-- Remote app updates (`POST /api/update`) are disabled by default (`ALLOW_REMOTE_UPDATE=0`) and can only be enabled on the Kindle itself (`Menu -> Options -> Remote Update`) or over SSH. On shared networks, combine `ALLOW_REMOTE_UPDATE=1` with `API_TOKEN` or the `Allowlist` IP filter, or turn it back off after updating.
-- Avoid putting security-critical entities like door locks, alarm panels, or garage doors on the dashboard if the device is accessible to anyone without lock mode enabled.
-- Once setup is complete, disable Telnet (`:23`) and passwordless KOReader SSH (`:2222`) on the Kindle and keep key-based SSH only.
-- As usual with KUAL extensions, scripts under `/mnt/us` execute as `root`. Anyone with physical USB access to the Kindle can modify files there.
+- **Use a dedicated non-admin HA user:** `HA_TOKEN` is stored in plaintext on the Kindle's USB storage (`/mnt/us/extensions/ha_dashboard/config.sh` and `ha_profiles.json`).
+- **Keep port `8099` local:** Never expose it to the internet. On shared LANs, set `API_TOKEN` in `config.sh` and enter the same token in the Home Assistant integration (`POST /api/control` and `POST /api/update` enforce it; `GET /api/status` remains open for discovery).
+- **Remote updates are opt-in:** `ALLOW_REMOTE_UPDATE=0` by default and can only be enabled directly on the Kindle or via SSH. On shared networks, pair it with `API_TOKEN` or `Allowlist` mode — or disable it again after updating.
+- **Sensitive entities:** Avoid placing door locks, alarm panels, or garage doors on dashboards accessible to others unless Pattern Lock is enabled.
+- **Harden the Kindle:** Once setup is finished, disable Telnet (`:23`) and passwordless KOReader SSH (`:2222`), keeping key-based SSH only. Note that KUAL extensions under `/mnt/us` execute as `root`, so anyone with physical USB access can modify files there.
 
-## Tests & Logs
+---
 
-Run offline unit tests and syntax checks locally:
+## Repository Layout, Tests & Logs
+
+```text
+├── extensions/ha_dashboard/              # Deployed to /mnt/us/extensions/ha_dashboard/ on the Kindle
+├── custom_components/kindle_ha_dashboard/# HACS-compatible Home Assistant custom integration
+├── scripts/                              # USB, SSH, autostart, HA deploy (.ps1/.sh) & bundle builder
+├── system/upstart/ha-dashboard.conf      # Kindle Upstart autostart service template
+├── tests/                                # Offline unit tests & syntax checks
+└── .env.example                          # Local host/token template (.env is git-ignored)
+```
+
+Run offline unit tests locally:
+
 ```powershell
 python -m unittest discover -s .\tests -v
 ```
 
-Run a live self-test directly on the Kindle (checks HA connection, states, history, and renders all views to `/tmp`):
+Run a live self-test on the Kindle (checks HA connectivity, entity states, history, and renders all views to `/tmp`):
+
 ```bash
 ssh -p 22 root@192.168.1.50 "python3 /mnt/us/extensions/ha_dashboard/bin/touch_dashboard.py --self-test"
 ```
 
-Logs are written to RAM at `/tmp/ha_dashboard.log` (rotated at 256 KB) to avoid unnecessary flash wear.
+Runtime logs are written to RAM at `/tmp/ha_dashboard.log` (rotated at 256 KB) to avoid flash wear.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
+````[cite: 1]
