@@ -310,10 +310,54 @@ read_charger_present() {
     return 1
 }
 
+read_onkey_count() {
+    if [ -r /proc/interrupts ]; then
+        awk '/onkey_press|onkey_rel/ { s += $2; found = 1 } END { if (found) print s }' /proc/interrupts 2>/dev/null
+    fi
+}
+
 cleanup_sleep_loop() {
     lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
     rm -f "$SLEEP_PID_FILE" "$SLEEP_STARTED_FILE"
     log_msg "INFO" "Sleep Display stopped (preventScreenSaver=0)"
+}
+
+switch_to_interactive() {
+    _reason="${1:-wakeup}"
+    log_msg "INFO" "Switching to Interactive Dashboard (reason=${_reason})"
+    trap - TERM INT EXIT
+    rm -f "$SLEEP_PID_FILE" "$SLEEP_STARTED_FILE"
+    lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
+    lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
+    wait_for_wifi || true
+    do_touch
+    exit 0
+}
+
+classify_sleep_event() {
+    _ok_b="$1"
+    _ok_a="$2"
+    _cg_b="$3"
+    _cg_a="$4"
+    if [ -n "$_ok_b" ] && [ -n "$_ok_a" ] && [ "$_ok_b" != "$_ok_a" ]; then
+        printf 'wake_interactive'
+        return 0
+    fi
+    if [ -n "$_cg_b" ] && [ -n "$_cg_a" ] && [ "$_cg_b" != "$_cg_a" ]; then
+        if [ "$_cg_a" = "1" ]; then
+            _act="${ON_CHARGE_START:-wake_interactive}"
+        else
+            _act="${ON_CHARGE_END:-wake_interactive}"
+        fi
+        case "$_act" in
+            wake_interactive) printf 'wake_interactive' ;;
+            sync_only)        printf 'sync_only' ;;
+            *)                printf 'stay_sleep' ;;
+        esac
+        return 0
+    fi
+    printf 'none'
+    return 0
 }
 
 do_sleep_once() {
@@ -326,6 +370,111 @@ interruptible_sleep() {
     sleep "$_secs" &
     _spid=$!
     wait "$_spid" 2>/dev/null || true
+}
+
+# Light-sleep polling loop until target UNIX timestamp; returns:
+#   0 = deadline reached, 10 = wake_interactive, 11 = sync_only
+light_sleep_until() {
+    _target_ts="$1"
+    _ls_onkey="$(read_onkey_count || true)"
+    _ls_chg="$(read_charger_present || true)"
+    while true; do
+        _now_ts="$(date +%s)"
+        if [ "$_now_ts" -ge "$_target_ts" ]; then
+            return 0
+        fi
+        sleep 1
+        _cur_onkey="$(read_onkey_count || true)"
+        _cur_chg="$(read_charger_present || true)"
+        _ev="$(classify_sleep_event "$_ls_onkey" "$_cur_onkey" "$_ls_chg" "$_cur_chg")"
+        [ -n "$_cur_onkey" ] && _ls_onkey="$_cur_onkey"
+        [ -n "$_cur_chg" ] && _ls_chg="$_cur_chg"
+        case "$_ev" in
+            wake_interactive)
+                log_msg "INFO" "Light-sleep wakeup event (onkey=${_cur_onkey:-none}, chg=${_cur_chg:-none})"
+                return 10
+                ;;
+            sync_only)
+                log_msg "INFO" "Light-sleep charger event action=sync_only (chg=${_cur_chg:-none})"
+                return 11
+                ;;
+            stay_sleep)
+                log_msg "INFO" "Light-sleep charger event ignored (chg=${_cur_chg:-none})"
+                ;;
+        esac
+    done
+}
+
+# Deep-sleep (rtcwake -m mem) loop until target UNIX timestamp with hardware-event
+# classification, 1s VBUS debounce, and clean light-sleep fallback on repeated aborts.
+# Returns: 0 = deadline reached, 10 = wake_interactive, 11 = sync_only
+deep_sleep_until() {
+    _target_ts="$1"
+    _rtc="$2"
+    _aborts=0
+    while true; do
+        _now_ts="$(date +%s)"
+        _rem=$((_target_ts - _now_ts))
+        if [ "$_rem" -le 5 ]; then
+            return 0
+        fi
+        sync
+        _ok_before="$(read_onkey_count || true)"
+        _cg_before="$(read_charger_present || true)"
+        _t0="$(date +%s)"
+        /usr/sbin/rtcwake -d "$_rtc" -m mem -s "$_rem" >/dev/null 2>&1
+        _rtc_rc=$?
+        _t1="$(date +%s)"
+        _slept=$((_t1 - _t0))
+
+        _ok_after="$(read_onkey_count || true)"
+        _cg_after="$(read_charger_present || true)"
+        _ev="$(classify_sleep_event "$_ok_before" "$_ok_after" "$_cg_before" "$_cg_after")"
+
+        # Allow 1s for PMIC/VBUS workqueue debounce if woken early without immediate sysfs flip
+        if [ "$_ev" = "none" ] && [ "$_t1" -lt $((_target_ts - 5)) ]; then
+            sleep 1
+            _ok_after="$(read_onkey_count || true)"
+            _cg_after="$(read_charger_present || true)"
+            _ev="$(classify_sleep_event "$_ok_before" "$_ok_after" "$_cg_before" "$_cg_after")"
+        fi
+
+        case "$_ev" in
+            wake_interactive)
+                log_msg "INFO" "Deep-sleep wakeup event (onkey=${_ok_before}->${_ok_after}, chg=${_cg_before}->${_cg_after}, slept=${_slept}s)"
+                return 10
+                ;;
+            sync_only)
+                log_msg "INFO" "Deep-sleep charger event action=sync_only (chg=${_cg_before}->${_cg_after}, slept=${_slept}s)"
+                return 11
+                ;;
+            stay_sleep)
+                log_msg "INFO" "Deep-sleep charger event ignored (chg=${_cg_before}->${_cg_after}, slept=${_slept}s) -> continuing sleep"
+                _aborts=0
+                continue
+                ;;
+        esac
+
+        # Fallback for non-PW2 devices that lack an onkey counter in /proc/interrupts
+        if [ -z "$_ok_before" ] && [ "$_rtc_rc" -eq 0 ] && [ "$_slept" -ge 5 ] && [ "$_t1" -lt $((_target_ts - 10)) ]; then
+            log_msg "INFO" "Early wakeup fallback (no onkey counter, slept=${_slept}s < ${_rem}s)"
+            return 10
+        fi
+
+        if [ "$(date +%s)" -ge $((_target_ts - 5)) ]; then
+            return 0
+        fi
+
+        _aborts=$((_aborts + 1))
+        _rem_now=$((_target_ts - $(date +%s)))
+        log_msg "INFO" "Kernel suspend abort #${_aborts}/3 (rc=${_rtc_rc}, slept=${_slept}s, chg=${_cg_after:-none}, rem=${_rem_now}s)"
+        if [ "$_aborts" -ge 3 ]; then
+            log_msg "WARN" "Deep sleep unavailable after 3 aborts -> falling back to light sleep for remaining ${_rem_now}s"
+            light_sleep_until "$_target_ts"
+            return $?
+        fi
+        sleep 1
+    done
 }
 
 do_sleep_loop() {
@@ -348,16 +497,12 @@ do_sleep_loop() {
         do_sleep_once "$_first_cycle"
         rc=$?
         if [ "$rc" -eq 10 ]; then
-            log_msg "INFO" "HA requested switch back to Interactive Dashboard"
-            trap - TERM INT EXIT
-            rm -f "$SLEEP_PID_FILE" "$SLEEP_STARTED_FILE"
-            do_touch
-            exit 0
+            switch_to_interactive "ha_sleep_mode_off"
         elif [ "$rc" -ne 0 ]; then
             log_msg "WARN" "Sleep Display render failed (rc=$rc)"
         fi
 
-        # Reload config in case HA wakeup pull updated SLEEP_INTERVAL_SEC / SLEEP_GRACE_SEC
+        # Reload config in case HA wakeup pull updated sleep/charge settings
         if [ -f "$CFG_FILE" ]; then
             # shellcheck source=/dev/null
             . "$CFG_FILE"
@@ -365,63 +510,39 @@ do_sleep_loop() {
         _interval="${SLEEP_INTERVAL_SEC:-${REFRESH_INTERVAL_SEC:-300}}"
         _grace="${SLEEP_GRACE_SEC:-20}"
 
-        # Keep the Kindle awake for SLEEP_GRACE_SEC (default 20s) on the initial sleep entry
-        # so the user cannot be locked out; subsequent RTC wakeups go straight back to sleep.
+        # Initial grace window (interruptible on power button or charger event)
         if [ "$_first_cycle" -eq 1 ] && [ "$_grace" -gt 0 ] 2>/dev/null; then
             lipc-set-prop -i com.lab126.powerd deferSuspend $(( (_grace + 15) * 1000 )) >/dev/null 2>&1 || true
             log_msg "INFO" "Sleep Display initial grace window: ${_grace}s before suspend"
-            interruptible_sleep "$_grace"
+            _grace_end=$(( $(date +%s) + _grace ))
+            light_sleep_until "$_grace_end"
+            _grc=$?
+            if [ "$_grc" -eq 10 ]; then
+                switch_to_interactive "grace_wakeup_event"
+            elif [ "$_grc" -eq 11 ]; then
+                _first_cycle=0
+                continue
+            fi
         fi
         _first_cycle=0
 
         if [ -n "${SLEEP_FRONTLIGHT_LEVEL:-}" ]; then
             lipc-set-prop -i com.lab126.powerd flIntensity "$SLEEP_FRONTLIGHT_LEVEL" >/dev/null 2>&1 || true
         fi
+
+        _deadline=$(( $(date +%s) + _interval ))
         if [ "${SLEEP_MODE:-rtcwake}" = "rtcwake" ] && [ -x /usr/sbin/rtcwake ] && [ -n "$_rtc_dev" ]; then
-            sync
-            _chg_before="$(read_charger_present || true)"
-            _before_sleep="$(date +%s)"
-            /usr/sbin/rtcwake -d "$_rtc_dev" -m mem -s "$_interval" >/dev/null 2>&1
-            _rtc_rc=$?
-            _after_sleep="$(date +%s)"
-            _chg_after="$(read_charger_present || true)"
-            _slept=$((_after_sleep - _before_sleep))
-            if [ "$_rtc_rc" -eq 0 ] && [ "$_interval" -ge 30 ] && [ "$_slept" -ge 2 ] && [ "$_slept" -lt $((_interval - 10)) ]; then
-                _chg_changed=0
-                if [ -n "$_chg_before" ] && [ -n "$_chg_after" ] && [ "$_chg_before" != "$_chg_after" ]; then
-                    _chg_changed=1
-                fi
-                _action="wake_interactive"
-                if [ "$_chg_changed" -eq 1 ]; then
-                    if [ "$_chg_after" = "1" ]; then
-                        _action="${ON_CHARGE_START:-wake_interactive}"
-                    else
-                        _action="${ON_CHARGE_END:-wake_interactive}"
-                    fi
-                fi
-                if [ "$_chg_changed" -eq 1 ] && [ "$_action" = "sync_only" ]; then
-                    log_msg "INFO" "Charger change (${_chg_before}->${_chg_after}) action=sync_only -> re-syncing and sleeping"
-                elif [ "$_chg_changed" -eq 1 ] && { [ "$_action" = "ignore" ] || [ "$_action" = "sleep" ]; }; then
-                    log_msg "INFO" "Charger change (${_chg_before}->${_chg_after}) action=${_action} -> staying in Sleep Display (no sync)"
-                    _first_cycle=0
-                    continue
-                else
-                    log_msg "INFO" "Early wakeup detected (slept ${_slept}s < ${_interval}s, chg=${_chg_before}->${_chg_after}, action=${_action}) - switching to Interactive Dashboard"
-                    trap - TERM INT EXIT
-                    rm -f "$SLEEP_PID_FILE" "$SLEEP_STARTED_FILE"
-                    lipc-set-prop -i com.lab126.powerd wakeUp 1 >/dev/null 2>&1 || true
-                    lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1 || true
-                    wait_for_wifi || true
-                    do_touch
-                    exit 0
-                fi
-            fi
-            if [ "$_rtc_rc" -ne 0 ]; then
-                interruptible_sleep "$_interval"
-            fi
+            deep_sleep_until "$_deadline" "$_rtc_dev"
+            _src=$?
         else
-            interruptible_sleep "$_interval"
+            light_sleep_until "$_deadline"
+            _src=$?
         fi
+
+        if [ "$_src" -eq 10 ]; then
+            switch_to_interactive "sleep_wakeup_event"
+        fi
+        # _src=0 (deadline reached) or _src=11 (sync_only) -> loop to next HA sync + Sleep render
     done
 }
 

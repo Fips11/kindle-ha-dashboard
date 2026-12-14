@@ -52,7 +52,7 @@ SLEEP_STARTED_FILE = "/tmp/ha_dashboard_sleep_started.ts"
 EXIT_SWITCH_TO_INTERACTIVE = 10
 TELEMETRY_EVENT = "kindle_ha_dashboard_telemetry"
 COVER_EVENT = "kindle_ha_dashboard_cover"
-SW_VERSION = "1.10.1"
+SW_VERSION = "1.10.2"
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
@@ -2140,7 +2140,7 @@ class TouchDashboardApp:
                 timeout = max(1.0, current_refresh_sec() - (now_loop - last_refresh_ts))
                 timeout = min(timeout, max(1.0, 60.0 - (now_loop - last_keepalive_ts)))
                 if self.on_charge_end == "sleep":
-                    timeout = min(timeout, 10.0)
+                    timeout = min(timeout, 1.0)
                 if self.lock_mode == "full" and self.is_lock_enabled() and self.is_unlocked() and not self.lock_screen_active:
                     timeout = min(timeout, max(1.0, self.unlocked_until - now_loop))
 
