@@ -130,6 +130,48 @@ class TestHaCustomComponent(unittest.TestCase):
         with self.assertRaises(ValueError):
             mod.validate_dashboard_path("bad;path")
 
+    def test_speke_pairing_crypto_interop_with_kindle(self) -> None:
+        ha_spec = importlib.util.spec_from_file_location(
+            "ha_pairing_crypto", os.path.join(COMP_DIR, "pairing_crypto.py")
+        )
+        kd_spec = importlib.util.spec_from_file_location(
+            "kd_pairing_crypto",
+            os.path.join(REPO_ROOT, "extensions", "ha_dashboard", "bin", "pairing_crypto.py"),
+        )
+        assert ha_spec is not None and ha_spec.loader is not None
+        assert kd_spec is not None and kd_spec.loader is not None
+        ha_mod = importlib.util.module_from_spec(ha_spec)
+        kd_mod = importlib.util.module_from_spec(kd_spec)
+        ha_spec.loader.exec_module(ha_mod)
+        kd_spec.loader.exec_module(kd_mod)
+
+        self.assertEqual(ha_mod.P, kd_mod.P)
+        self.assertEqual(ha_mod.Q, kd_mod.Q)
+        self.assertTrue(ha_mod.is_pairing_pin("482 917"))
+        self.assertTrue(ha_mod.is_pairing_pin("482-917"))
+        self.assertFalse(ha_mod.is_pairing_pin("long-manual-token-value"))
+
+        session = kd_mod.PairingSession("G090ABC1")
+        started = session.start(target_ip="192.0.2.20")
+        code, hello = session.handle_hello("192.0.2.20")
+        self.assertEqual(code, 200)
+        cpub, cha, exp_ck, ha_token = ha_mod.client_compute_exchange(
+            started["pin_display"], hello["device_id"], hello["nonce"], hello["device_pub"]
+        )
+        fcode, fin, kd_token = session.handle_finish(
+            "192.0.2.20", hello["nonce"], cpub, cha
+        )
+        self.assertEqual(fcode, 200)
+        self.assertEqual(ha_token, kd_token)
+        self.assertTrue(ha_mod.verify_server_confirm(fin["confirm"], exp_ck))
+
+        # Verify strings.json has ha_profile step and all pairing error keys
+        with open(os.path.join(COMP_DIR, "strings.json"), "r", encoding="utf-8") as fh:
+            strings = json.load(fh)
+        self.assertIn("ha_profile", strings["config"]["step"])
+        for err_key in ("pairing_not_active", "invalid_pin", "pairing_locked", "pairing_ip_mismatch"):
+            self.assertIn(err_key, strings["config"]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

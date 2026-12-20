@@ -23,6 +23,7 @@ from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from . import pairing_crypto
 from .const import (
     API_TIMEOUT,
     DASHBOARD_PATH_RE,
@@ -121,7 +122,7 @@ async def async_fetch_kindle_status(
     try:
         async with asyncio.timeout(API_TIMEOUT), session.get(url) as resp:
             if resp.status == 403:
-                raise HomeAssistantError(
+                raise KindleForbiddenIpError(
                     "Forbidden: this Home Assistant IP is blocked on the Kindle"
                 )
             resp.raise_for_status()
@@ -133,6 +134,225 @@ async def async_fetch_kindle_status(
     if not isinstance(data, dict) or not data.get("device_id"):
         raise HomeAssistantError("Invalid status payload from Kindle")
     return data
+
+
+class KindleAuthError(HomeAssistantError):
+    """Raised when the Kindle rejects the API Bearer token (HTTP 401)."""
+
+
+class KindleForbiddenIpError(HomeAssistantError):
+    """Raised when the Kindle IP filter blocks this Home Assistant IP (HTTP 403)."""
+
+
+class KindlePairingError(KindleAuthError):
+    """Raised when the 6-digit SPEKE pairing handshake fails."""
+
+    def __init__(self, reason: str, message: str = "") -> None:
+        super().__init__(message or reason)
+        self.reason = reason
+
+
+async def _async_get_ha_client_id(hass: HomeAssistant) -> str:
+    """Best-effort lookup of this Home Assistant instance UUID for pairing resilience."""
+    try:
+        from homeassistant.helpers import instance_id as ha_instance_id  # noqa: PLC0415
+
+        return str(await ha_instance_id.async_get(hass) or "").strip()
+    except Exception:
+        return ""
+
+
+async def async_pair_kindle_with_pin(
+    hass: HomeAssistant,
+    host: str,
+    port: int,
+    pin: str,
+) -> tuple[str, dict[str, Any]]:
+    """Run 6-digit PIN SPEKE-DH pairing against Kindle and return (api_token, status)."""
+    norm_pin = pairing_crypto.normalize_pin(pin)
+    if not pairing_crypto.is_pairing_pin(norm_pin):
+        raise KindlePairingError("invalid_pin", "Pairing PIN must be 6 digits")
+
+    session = async_get_clientsession(hass)
+    base = f"http://{format_host_for_url(host)}:{port}"
+    client_id = await _async_get_ha_client_id(hass)
+
+    # 1. Hello: obtain ephemeral nonce & Kindle DH public key
+    try:
+        async with (
+            asyncio.timeout(API_TIMEOUT),
+            session.post(f"{base}/api/pair/hello", json={"client_id": client_id}) as resp,
+        ):
+            data = await resp.json(content_type=None)
+            if resp.status == 403:
+                err_code = str((data or {}).get("error") or "")
+                if err_code == "forbidden_ip":
+                    raise KindleForbiddenIpError(
+                        "Forbidden: this Home Assistant IP is blocked on the Kindle"
+                    )
+                if err_code == "pairing_ip_mismatch":
+                    raise KindlePairingError("pairing_ip_mismatch", "Pairing was started for a different IP")
+                raise KindlePairingError("pairing_not_active", "Pairing mode is not active on the Kindle")
+            resp.raise_for_status()
+    except HomeAssistantError:
+        raise
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        raise HomeAssistantError(f"Kindle pairing hello failed: {err}") from err
+
+    if not isinstance(data, dict) or not data.get("ok"):
+        raise KindlePairingError("pairing_failed", f"Invalid pairing hello response: {data}")
+
+    device_id = str(data.get("device_id") or "").strip()
+    nonce_hex = str(data.get("nonce") or "").strip()
+    device_pub_hex = str(data.get("device_pub") or "").strip()
+    try:
+        client_pub_hex, confirm_ha, expected_confirm_kindle, api_token = (
+            pairing_crypto.client_compute_exchange(
+                pin=norm_pin,
+                device_id=device_id,
+                nonce_hex=nonce_hex,
+                device_pub_hex=device_pub_hex,
+            )
+        )
+    except ValueError as err:
+        raise KindlePairingError("pairing_failed", f"Invalid Kindle pairing parameters: {err}") from err
+
+    # 2. Finish: prove PIN knowledge first, then verify Kindle confirmation MAC
+    try:
+        async with (
+            asyncio.timeout(API_TIMEOUT),
+            session.post(
+                f"{base}/api/pair/finish",
+                json={
+                    "nonce": nonce_hex,
+                    "client_pub": client_pub_hex,
+                    "confirm": confirm_ha,
+                    "client_id": client_id,
+                },
+            ) as resp,
+        ):
+            finish_data = await resp.json(content_type=None)
+            if resp.status == 401:
+                if isinstance(finish_data, dict) and finish_data.get("locked"):
+                    raise KindlePairingError(
+                        "pairing_locked",
+                        "Pairing closed after 3 failed attempts — generate a new code on the Kindle",
+                    )
+                raise KindlePairingError("invalid_pin", "Wrong 6-digit pairing PIN")
+            if resp.status == 403:
+                err_code = str((finish_data or {}).get("error") or "")
+                if err_code == "pairing_ip_mismatch":
+                    raise KindlePairingError("pairing_ip_mismatch", "Pairing IP mismatch")
+                raise KindlePairingError("pairing_not_active", "Pairing session is no longer active")
+            resp.raise_for_status()
+    except HomeAssistantError:
+        raise
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        raise HomeAssistantError(f"Kindle pairing finish failed: {err}") from err
+
+    if not isinstance(finish_data, dict) or not finish_data.get("ok"):
+        raise KindlePairingError("pairing_failed", f"Kindle rejected pairing finish: {finish_data}")
+
+    if not pairing_crypto.verify_server_confirm(
+        str(finish_data.get("confirm") or ""),
+        expected_confirm_kindle,
+    ):
+        raise KindlePairingError("pairing_failed", "Kindle key confirmation mismatch")
+
+    status = finish_data.get("status")
+    if not isinstance(status, dict) or not status.get("device_id"):
+        status = await async_fetch_kindle_status(hass, host, port)
+    return api_token, status
+
+
+async def async_push_ha_profile_direct(
+    hass: HomeAssistant,
+    host: str,
+    port: int,
+    api_token: str,
+    ha_url: str,
+    ha_token: str,
+    dashboard_path: str,
+    activate: bool = True,
+) -> dict[str, Any]:
+    """Push HA URL, Long-Lived Access Token, and dashboard path directly using a verified API token."""
+    clean_url = normalize_ha_url(ha_url)
+    clean_ha_token = str(ha_token or "").strip()
+    if not clean_ha_token:
+        raise HomeAssistantError("Home Assistant token must not be empty")
+    clean_dash = validate_dashboard_path(dashboard_path or DEFAULT_DASHBOARD_PATH)
+
+    session = async_get_clientsession(hass)
+    url = f"http://{format_host_for_url(host)}:{port}/api/control"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {str(api_token or '').strip()}",
+    }
+    payload = {
+        "action": "upsert_ha_profile",
+        "ha_url": clean_url,
+        "ha_token": clean_ha_token,
+        "ha_dashboard_path": clean_dash,
+        "activate": bool(activate),
+    }
+    try:
+        async with asyncio.timeout(API_TIMEOUT), session.post(url, json=payload, headers=headers) as resp:
+            if resp.status == 401:
+                raise KindleAuthError("Kindle rejected API token while pushing HA profile")
+            if resp.status == 403:
+                raise HomeAssistantError("Forbidden: this Home Assistant IP is blocked on the Kindle")
+            resp.raise_for_status()
+            res = await resp.json(content_type=None)
+    except HomeAssistantError:
+        raise
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        raise HomeAssistantError(f"Failed to push HA profile to Kindle: {err}") from err
+    if not isinstance(res, dict) or not res.get("ok"):
+        raise HomeAssistantError(f"Kindle rejected HA profile push: {res}")
+    return res
+
+
+async def async_verify_kindle_token(
+    hass: HomeAssistant,
+    host: str,
+    port: int,
+    token: str,
+) -> dict[str, Any]:
+    """Verify the Bearer API token against Kindle POST /api/control and return status."""
+    clean_token = str(token or "").strip()
+    if not clean_token:
+        raise KindleAuthError("API token is required")
+
+    session = async_get_clientsession(hass)
+    url = f"http://{format_host_for_url(host)}:{port}/api/control"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {clean_token}",
+    }
+    try:
+        async with (
+            asyncio.timeout(API_TIMEOUT),
+            session.post(url, json={"action": "verify_auth"}, headers=headers) as resp,
+        ):
+            if resp.status == 401:
+                raise KindleAuthError("Invalid or unconfigured Kindle API token")
+            if resp.status == 403:
+                raise KindleForbiddenIpError(
+                    "Forbidden: this Home Assistant IP is blocked on the Kindle"
+                )
+            resp.raise_for_status()
+            res = await resp.json(content_type=None)
+    except HomeAssistantError:
+        raise
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        raise HomeAssistantError(f"Kindle auth check failed: {err}") from err
+
+    if not isinstance(res, dict) or not res.get("ok"):
+        raise HomeAssistantError(f"Kindle rejected auth check: {res}")
+    status = res.get("status")
+    if isinstance(status, dict) and status.get("device_id"):
+        return status
+    return await async_fetch_kindle_status(hass, host, port)
 
 
 class KindleCoordinator(DataUpdateCoordinator[dict[str, Any]]):

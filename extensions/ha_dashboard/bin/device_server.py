@@ -191,7 +191,7 @@ class MdnsAnnouncer:
         device_id: str,
         mac: str,
         model: str = "Kindle Paperwhite 2",
-        sw_version: str = "1.12.0",
+        sw_version: str = "1.13.0",
     ) -> None:
         self.ip = ip
         self.port = int(port)
@@ -305,7 +305,9 @@ class MdnsAnnouncer:
 
 
 class KindleApiServer:
-    """Lightweight HTTP JSON server exposing /api/status and /api/control."""
+    """Lightweight HTTP JSON server exposing /api/status, /api/control, /api/update, and /api/pair/*."""
+
+    MAX_SEEN_CLIENTS = 15
 
     def __init__(
         self,
@@ -313,21 +315,23 @@ class KindleApiServer:
         get_status_cb: Callable[[], Dict[str, Any]],
         dispatch_cmd_cb: Callable[[Dict[str, Any]], Dict[str, Any]],
         api_token: str = "",
+        client_tokens: Optional[Dict[str, str]] = None,
+        pairing_cb: Optional[Callable[[str, str, Dict[str, Any]], Tuple[int, Dict[str, Any]]]] = None,
         host: str = "0.0.0.0",
-        ip_filter_mode: str = "blacklist",
-        allowed_ips: Optional[Sequence[str]] = None,
         blocked_ips: Optional[Sequence[str]] = None,
     ) -> None:
         self.host = host
         self.port = int(port)
         self.get_status_cb = get_status_cb
         self.dispatch_cmd_cb = dispatch_cmd_cb
+        self.pairing_cb = pairing_cb
         self.api_token = (api_token or "").strip()
         self._ip_lock = threading.Lock()
-        self._ip_filter_mode = (
-            ip_filter_mode if ip_filter_mode in common.IP_FILTER_MODES else "blacklist"
-        )
-        self._allowed_ips: Set[str] = {str(ip).strip() for ip in (allowed_ips or []) if str(ip).strip()}
+        self._client_tokens: Dict[str, str] = {
+            self._normalize_client_ip(k).lower(): str(v).strip()
+            for k, v in (client_tokens or {}).items()
+            if str(k or "").strip() and str(v or "").strip()
+        }
         self._blocked_ips: Set[str] = {str(ip).strip() for ip in (blocked_ips or []) if str(ip).strip()}
         self._seen_clients: Dict[str, Dict[str, Any]] = {}
         self._httpd: Optional[ThreadingHTTPServer] = None
@@ -341,19 +345,15 @@ class KindleApiServer:
         return ip
 
     def is_ip_allowed(self, raw_ip: str) -> bool:
-        """Return True if raw_ip is permitted by the active blacklist/allowlist policy."""
+        """Return True if raw_ip is not in the blocked IP list."""
         ip = self._normalize_client_ip(raw_ip)
         if ip in ("127.0.0.1", "::1"):
             return True
         with self._ip_lock:
-            if ip in self._blocked_ips:
-                return False
-            if self._ip_filter_mode == "allowlist":
-                return ip in self._allowed_ips
-            return True
+            return ip not in self._blocked_ips
 
     def record_client(self, raw_ip: str, path: str, allowed: bool) -> None:
-        """Record an incoming client IP request (bounded to 32 recent IPs)."""
+        """Record an incoming client IP request (bounded to MAX_SEEN_CLIENTS, evicting oldest unpaired first)."""
         ip = self._normalize_client_ip(raw_ip)
         if not ip:
             return
@@ -368,22 +368,70 @@ class KindleApiServer:
                 "hits": hits,
                 "last_allowed": bool(allowed),
             }
-            if len(self._seen_clients) > 32:
-                oldest_ip = min(self._seen_clients.items(), key=lambda item: item[1]["last_seen"])[0]
+            while len(self._seen_clients) > self.MAX_SEEN_CLIENTS:
+                unpaired = [
+                    item
+                    for item in self._seen_clients.items()
+                    if item[0].lower() not in self._client_tokens
+                ]
+                pool = unpaired if unpaired else list(self._seen_clients.items())
+                oldest_ip = min(pool, key=lambda item: item[1]["last_seen"])[0]
                 del self._seen_clients[oldest_ip]
 
-    def set_ip_policy(
-        self,
-        mode: str,
-        allowed_ips: Sequence[str],
-        blocked_ips: Sequence[str],
-    ) -> None:
-        """Atomically update IP filter mode, allowlist, and blocklist."""
-        norm_mode = mode if mode in common.IP_FILTER_MODES else "blacklist"
+    def set_blocked_ips(self, blocked_ips: Sequence[str]) -> None:
+        """Atomically update the blocked client IP list."""
         with self._ip_lock:
-            self._ip_filter_mode = norm_mode
-            self._allowed_ips = {self._normalize_client_ip(ip) for ip in allowed_ips if str(ip).strip()}
             self._blocked_ips = {self._normalize_client_ip(ip) for ip in blocked_ips if str(ip).strip()}
+
+    def get_api_token(self) -> str:
+        """Return the optional manual/global API Bearer token (thread-safe)."""
+        with self._ip_lock:
+            return self.api_token
+
+    def set_api_token(self, token: str) -> None:
+        """Atomically update the optional manual/global API Bearer token."""
+        with self._ip_lock:
+            self.api_token = str(token or "").strip()
+
+    def get_client_tokens(self) -> Dict[str, str]:
+        """Return a thread-safe shallow copy of per-instance paired Bearer tokens."""
+        with self._ip_lock:
+            return dict(self._client_tokens)
+
+    def set_client_tokens(self, tokens: Dict[str, str]) -> None:
+        """Atomically replace the active per-instance paired Bearer tokens."""
+        clean = {
+            self._normalize_client_ip(k).lower(): str(v).strip()
+            for k, v in (tokens or {}).items()
+            if str(k or "").strip() and str(v or "").strip()
+        }
+        with self._ip_lock:
+            self._client_tokens = clean
+
+    def has_any_auth_token(self) -> bool:
+        """Return True if at least one paired client token or manual API token is active."""
+        with self._ip_lock:
+            return bool(self.api_token) or bool(self._client_tokens)
+
+    def verify_bearer_header(self, auth_header: str) -> Optional[str]:
+        """Verify an Authorization: Bearer header against paired client tokens or manual API token."""
+        hdr = str(auth_header or "").strip()
+        if not hdr:
+            return None
+        hdr_bytes = hdr.encode("utf-8")
+        with self._ip_lock:
+            client_tokens = dict(self._client_tokens)
+            global_tok = self.api_token
+        matched: Optional[str] = None
+        for host_key, tok in client_tokens.items():
+            expected = f"Bearer {tok}".encode("utf-8")
+            if hmac.compare_digest(hdr_bytes, expected):
+                matched = host_key
+        if global_tok:
+            expected_global = f"Bearer {global_tok}".encode("utf-8")
+            if hmac.compare_digest(hdr_bytes, expected_global):
+                matched = matched or "__global__"
+        return matched
 
     def get_seen_clients(self) -> Dict[str, Dict[str, Any]]:
         """Return thread-safe shallow copy of recently seen clients keyed by IP."""
@@ -434,11 +482,7 @@ class KindleApiServer:
                         pass
 
             def _check_auth(self) -> bool:
-                if not parent.api_token:
-                    return True
-                hdr = (self.headers.get("Authorization") or "").strip()
-                expected = f"Bearer {parent.api_token}"
-                return hmac.compare_digest(hdr.encode("utf-8"), expected.encode("utf-8"))
+                return parent.verify_bearer_header(self.headers.get("Authorization") or "") is not None
 
             def do_GET(self) -> None:  # noqa: N802
                 req_path = self.path.split("?", 1)[0]
@@ -472,12 +516,45 @@ class KindleApiServer:
                     self._drain_body(length)
                     self._send_json(403, {"error": "forbidden_ip", "ip": client_ip})
                     return
+                if req_path in ("/api/pair/hello", "/api/pair/finish"):
+                    if length < 0 or length > 4096:
+                        self._drain_body(length)
+                        self._send_json(400, {"ok": False, "error": "invalid_payload_size"})
+                        return
+                    raw_pair = self.rfile.read(length) if length > 0 else b""
+                    if parent.pairing_cb is None:
+                        self._send_json(403, {"ok": False, "error": "pairing_not_active"})
+                        return
+                    pair_body: Dict[str, Any] = {}
+                    if raw_pair:
+                        try:
+                            parsed = json.loads(raw_pair.decode("utf-8"))
+                            if isinstance(parsed, dict):
+                                pair_body = parsed
+                            else:
+                                self._send_json(400, {"ok": False, "error": "invalid_json"})
+                                return
+                        except Exception:
+                            self._send_json(400, {"ok": False, "error": "invalid_json"})
+                            return
+                    step = "hello" if req_path == "/api/pair/hello" else "finish"
+                    try:
+                        code, pair_res = parent.pairing_cb(step, client_ip, pair_body)
+                        self._send_json(int(code), pair_res)
+                    except TimeoutError:
+                        self._send_json(504, {"ok": False, "error": "pairing_timeout"})
+                    except Exception as exc:
+                        logger.warning("POST %s error: %s", req_path, exc)
+                        self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+
                 if req_path not in ("/api/control", "/api/update"):
                     self._send_json(404, {"error": "not_found"})
                     return
                 if not self._check_auth():
                     self._drain_body(length)
-                    self._send_json(401, {"error": "unauthorized"})
+                    err_code = "api_token_not_configured" if not parent.has_any_auth_token() else "unauthorized"
+                    self._send_json(401, {"error": err_code})
                     return
 
                 if req_path == "/api/update":

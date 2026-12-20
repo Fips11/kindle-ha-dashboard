@@ -17,9 +17,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import selector
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
+from . import pairing_crypto
 from .const import (
-    ATTR_ACTIVATE,
-    ATTR_HA_DASHBOARD_PATH,
     ATTR_HA_TOKEN,
     ATTR_HA_URL,
     DEFAULT_DASHBOARD_PATH,
@@ -28,16 +27,23 @@ from .const import (
     MANUAL_DEVICE_KEY,
     ZEROCONF_SERVICE_TYPE,
     normalize_ha_url,
-    validate_dashboard_path,
 )
 from .coordinator import (
+    KindleAuthError,
     KindleCoordinator,
+    KindleForbiddenIpError,
+    KindlePairingError,
     async_fetch_kindle_status,
+    async_pair_kindle_with_pin,
+    async_push_ha_profile_direct,
     async_resolve_default_ha_url,
-    get_ha_dashboards,
+    async_verify_kindle_token,
 )
 
 PORT_VALIDATOR = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
+PIN_SELECTOR = selector.TextSelector(
+    selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
+)
 PASSWORD_SELECTOR = selector.TextSelector(
     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
 )
@@ -131,6 +137,57 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._discovered: dict[str, Any] = {}
         self._discovered_devices: dict[str, dict[str, Any]] = {}
+        self._pending_entry: dict[str, Any] = {}
+
+    async def _async_authenticate_secret(
+        self, host: str, port: int, raw_secret: str
+    ) -> tuple[str, dict[str, Any]]:
+        """Authenticate with either a 6-digit SPEKE Pairing PIN or a direct API Bearer token."""
+        if pairing_crypto.is_pairing_pin(raw_secret):
+            return await async_pair_kindle_with_pin(self.hass, host, port, raw_secret)
+        status = await async_verify_kindle_token(self.hass, host, port, raw_secret)
+        return raw_secret, status
+
+    @staticmethod
+    def _auth_error_key(err: KindleAuthError) -> str:
+        if isinstance(err, KindlePairingError) and err.reason in (
+            "pairing_not_active",
+            "invalid_pin",
+            "pairing_locked",
+            "pairing_ip_mismatch",
+        ):
+            return err.reason
+        return "invalid_auth"
+
+    async def _async_finish_or_step_ha_profile(
+        self,
+        *,
+        host: str,
+        port: int,
+        api_token: str,
+        status: dict[str, Any],
+        fallback_name: str = "Kindle",
+    ) -> ConfigFlowResult:
+        """Create entry immediately if HA token exists on Kindle, else offer optional Step 2."""
+        device_id = str(status["device_id"])
+        await self.async_set_unique_id(device_id)
+        self._abort_if_unique_id_configured(updates={CONF_HOST: host, CONF_PORT: port})
+        name = str(status.get("name") or fallback_name or "Kindle")
+
+        if status.get("ha_token_configured") is False:
+            self._pending_entry = {
+                CONF_HOST: host,
+                CONF_PORT: port,
+                CONF_ACCESS_TOKEN: api_token,
+                "name": name,
+                "ha_dashboard_path": str(status.get("ha_dashboard_path") or DEFAULT_DASHBOARD_PATH),
+            }
+            return await self.async_step_ha_profile()
+
+        return self.async_create_entry(
+            title=f"{name} ({host})",
+            data={CONF_HOST: host, CONF_PORT: port, CONF_ACCESS_TOKEN: api_token},
+        )
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -145,20 +202,26 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
             picked = self._discovered_devices[choice]
             host = str(picked[CONF_HOST])
             port = int(picked[CONF_PORT])
-            token = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
-            try:
-                status = await async_fetch_kindle_status(self.hass, host, port)
-            except HomeAssistantError:
-                errors["base"] = "cannot_connect"
+            raw_secret = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
+            if not raw_secret:
+                errors[CONF_ACCESS_TOKEN] = "missing_token"
             else:
-                device_id = str(status["device_id"])
-                await self.async_set_unique_id(device_id)
-                self._abort_if_unique_id_configured(updates={CONF_HOST: host, CONF_PORT: port})
-                name = str(status.get("name") or picked.get("name") or "Kindle")
-                return self.async_create_entry(
-                    title=f"{name} ({host})",
-                    data={CONF_HOST: host, CONF_PORT: port, CONF_ACCESS_TOKEN: token},
-                )
+                try:
+                    api_token, status = await self._async_authenticate_secret(host, port, raw_secret)
+                except KindleAuthError as err:
+                    errors["base"] = self._auth_error_key(err)
+                except KindleForbiddenIpError:
+                    errors["base"] = "forbidden_ip"
+                except HomeAssistantError:
+                    errors["base"] = "cannot_connect"
+                else:
+                    return await self._async_finish_or_step_ha_profile(
+                        host=host,
+                        port=port,
+                        api_token=api_token,
+                        status=status,
+                        fallback_name=str(picked.get("name") or "Kindle"),
+                    )
         else:
             self._discovered_devices = await async_discover_kindles(
                 self.hass, exclude_ids=self._async_current_ids()
@@ -172,7 +235,7 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
         schema = vol.Schema(
             {
                 vol.Required(CONF_DEVICE, default=default_key): vol.In(options),
-                vol.Optional(CONF_ACCESS_TOKEN, default=""): PASSWORD_SELECTOR,
+                vol.Optional(CONF_ACCESS_TOKEN, default=""): PIN_SELECTOR,
             }
         )
         return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
@@ -185,26 +248,31 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             host = _clean_host(user_input[CONF_HOST])
             port = int(user_input.get(CONF_PORT, DEFAULT_PORT))
-            token = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
-            try:
-                status = await async_fetch_kindle_status(self.hass, host, port)
-            except HomeAssistantError:
-                errors["base"] = "cannot_connect"
+            raw_secret = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
+            if not raw_secret:
+                errors[CONF_ACCESS_TOKEN] = "missing_token"
             else:
-                device_id = str(status["device_id"])
-                await self.async_set_unique_id(device_id)
-                self._abort_if_unique_id_configured(updates={CONF_HOST: host, CONF_PORT: port})
-                name = str(status.get("name") or "Kindle")
-                return self.async_create_entry(
-                    title=f"{name} ({host})",
-                    data={CONF_HOST: host, CONF_PORT: port, CONF_ACCESS_TOKEN: token},
-                )
+                try:
+                    api_token, status = await self._async_authenticate_secret(host, port, raw_secret)
+                except KindleAuthError as err:
+                    errors["base"] = self._auth_error_key(err)
+                except KindleForbiddenIpError:
+                    errors["base"] = "forbidden_ip"
+                except HomeAssistantError:
+                    errors["base"] = "cannot_connect"
+                else:
+                    return await self._async_finish_or_step_ha_profile(
+                        host=host,
+                        port=port,
+                        api_token=api_token,
+                        status=status,
+                    )
 
         schema = vol.Schema(
             {
                 vol.Required(CONF_HOST): str,
                 vol.Required(CONF_PORT, default=DEFAULT_PORT): PORT_VALIDATOR,
-                vol.Optional(CONF_ACCESS_TOKEN, default=""): PASSWORD_SELECTOR,
+                vol.Required(CONF_ACCESS_TOKEN): PIN_SELECTOR,
             }
         )
         return self.async_show_form(step_id="manual", data_schema=schema, errors=errors)
@@ -243,34 +311,133 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
         host = str(self._discovered.get(CONF_HOST, ""))
         port = int(self._discovered.get(CONF_PORT, DEFAULT_PORT))
         name = str(self._discovered.get("name") or "Kindle")
+        errors: dict[str, str] = {}
 
         if user_input is not None:
-            token = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
-            return self.async_create_entry(
-                title=f"{name} ({host})",
-                data={CONF_HOST: host, CONF_PORT: port, CONF_ACCESS_TOKEN: token},
-            )
+            raw_secret = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
+            if not raw_secret:
+                errors[CONF_ACCESS_TOKEN] = "missing_token"
+            else:
+                try:
+                    api_token, status = await self._async_authenticate_secret(host, port, raw_secret)
+                except KindleAuthError as err:
+                    errors["base"] = self._auth_error_key(err)
+                except KindleForbiddenIpError:
+                    errors["base"] = "forbidden_ip"
+                except HomeAssistantError:
+                    errors["base"] = "cannot_connect"
+                else:
+                    return await self._async_finish_or_step_ha_profile(
+                        host=host,
+                        port=port,
+                        api_token=api_token,
+                        status=status,
+                        fallback_name=name,
+                    )
 
-        schema = vol.Schema({vol.Optional(CONF_ACCESS_TOKEN, default=""): PASSWORD_SELECTOR})
+        schema = vol.Schema({vol.Required(CONF_ACCESS_TOKEN): PIN_SELECTOR})
         return self.async_show_form(
             step_id="zeroconf_confirm",
             data_schema=schema,
+            errors=errors,
             description_placeholders={"name": name, "host": host, "port": str(port)},
+        )
+
+    async def async_step_ha_profile(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Optional Step 2: push HA Long-Lived Access Token to the freshly paired Kindle."""
+        pending = self._pending_entry
+        host = str(pending.get(CONF_HOST) or "")
+        port = int(pending.get(CONF_PORT) or DEFAULT_PORT)
+        api_token = str(pending.get(CONF_ACCESS_TOKEN) or "")
+        name = str(pending.get("name") or "Kindle")
+        errors: dict[str, str] = {}
+
+        suggested_url = await async_resolve_default_ha_url(self.hass, host)
+        needs_manual_url = not bool(suggested_url)
+        cur_dash = str(pending.get("ha_dashboard_path") or DEFAULT_DASHBOARD_PATH)
+
+        if user_input is not None:
+            raw_url = str(user_input.get(ATTR_HA_URL, suggested_url) or "").strip()
+            raw_ha_token = str(user_input.get(ATTR_HA_TOKEN, "") or "").strip()
+
+            if not raw_ha_token:
+                # User skipped pushing HA token for now; finish creating entry
+                return self.async_create_entry(
+                    title=f"{name} ({host})",
+                    data={CONF_HOST: host, CONF_PORT: port, CONF_ACCESS_TOKEN: api_token},
+                )
+
+            try:
+                clean_url = normalize_ha_url(raw_url)
+            except ValueError:
+                errors[ATTR_HA_URL] = "invalid_url"
+                needs_manual_url = True
+                clean_url = raw_url
+
+            if not errors:
+                try:
+                    await async_push_ha_profile_direct(
+                        self.hass,
+                        host=host,
+                        port=port,
+                        api_token=api_token,
+                        ha_url=clean_url,
+                        ha_token=raw_ha_token,
+                        dashboard_path=cur_dash,
+                        activate=True,
+                    )
+                except KindleForbiddenIpError:
+                    errors["base"] = "forbidden_ip"
+                except HomeAssistantError:
+                    errors["base"] = "cannot_connect"
+                else:
+                    # Never store ha_token inside HA config_entries
+                    return self.async_create_entry(
+                        title=f"{name} ({host})",
+                        data={CONF_HOST: host, CONF_PORT: port, CONF_ACCESS_TOKEN: api_token},
+                    )
+
+            suggested_url = raw_url or suggested_url
+
+        fields: dict[Any, Any] = {}
+        if needs_manual_url:
+            fields[vol.Required(ATTR_HA_URL, default=suggested_url)] = str
+        fields[vol.Optional(ATTR_HA_TOKEN, default="")] = PASSWORD_SELECTOR
+
+        return self.async_show_form(
+            step_id="ha_profile",
+            data_schema=vol.Schema(fields),
+            errors=errors,
+            description_placeholders={
+                "name": name,
+                "host": host,
+                "ha_url": suggested_url or "-",
+            },
         )
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Allow updating host, port, or optional API token."""
+        """Allow updating host, port, or re-pairing via 6-digit PIN / API token."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
             host = _clean_host(user_input[CONF_HOST])
             port = int(user_input.get(CONF_PORT, DEFAULT_PORT))
-            raw_token = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
-            token = raw_token if raw_token else str(entry.data.get(CONF_ACCESS_TOKEN, "") or "").strip()
+            raw_secret = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
+            existing_token = str(entry.data.get(CONF_ACCESS_TOKEN, "") or "").strip()
             try:
-                status = await async_fetch_kindle_status(self.hass, host, port)
+                if raw_secret:
+                    token, status = await self._async_authenticate_secret(host, port, raw_secret)
+                else:
+                    status = await async_verify_kindle_token(self.hass, host, port, existing_token)
+                    token = existing_token
+            except KindleAuthError as err:
+                errors["base"] = self._auth_error_key(err)
+            except KindleForbiddenIpError:
+                errors["base"] = "forbidden_ip"
             except HomeAssistantError:
                 errors["base"] = "cannot_connect"
             else:
@@ -285,7 +452,7 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(CONF_HOST, default=entry.data.get(CONF_HOST, "")): str,
                 vol.Required(CONF_PORT, default=entry.data.get(CONF_PORT, DEFAULT_PORT)): PORT_VALIDATOR,
-                vol.Optional(CONF_ACCESS_TOKEN, default=""): PASSWORD_SELECTOR,
+                vol.Optional(CONF_ACCESS_TOKEN, default=""): PIN_SELECTOR,
             }
         )
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
@@ -293,96 +460,186 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
-        """Return options flow for pushing this HA server profile to the Kindle."""
+        """Return unified options flow for Kindle pairing (PIN) and HA profile push."""
         return KindleDashboardOptionsFlow()
 
 
 class KindleDashboardOptionsFlow(OptionsFlow):
-    """Push a Home Assistant URL, access token, and dashboard path to the Kindle."""
+    """Unified dialog for (1) Kindle 6-digit SPEKE pairing and (2) pushing HA URL/token/dashboard."""
+
+    async def _async_probe_status_labels(
+        self, host: str, port: int, existing_api_token: str, cached_data: dict[str, Any]
+    ) -> tuple[str, str]:
+        """Return localized live status labels for (pairing_status, ha_token_status)."""
+        is_de = str(getattr(self.hass.config, "language", "") or "").lower().startswith("de")
+        ha_tok_cfg: bool | None = (
+            bool(cached_data["ha_token_configured"])
+            if "ha_token_configured" in cached_data
+            else None
+        )
+
+        if not existing_api_token:
+            pair_lbl = "Nicht gekoppelt" if is_de else "Not paired"
+            if ha_tok_cfg is None:
+                try:
+                    st = await async_fetch_kindle_status(self.hass, host, port)
+                    ha_tok_cfg = bool(st.get("ha_token_configured"))
+                except KindleForbiddenIpError:
+                    pair_lbl = "IP auf Kindle gesperrt (Sperrliste)" if is_de else "IP blocked on Kindle"
+                except HomeAssistantError:
+                    pass
+        else:
+            try:
+                st = await async_verify_kindle_token(self.hass, host, port, existing_api_token)
+                pair_lbl = "Gültig" if is_de else "Valid"
+                if "ha_token_configured" in st:
+                    ha_tok_cfg = bool(st["ha_token_configured"])
+            except KindleAuthError:
+                pair_lbl = "Abgelehnt / Widerrufen" if is_de else "Rejected / Revoked"
+            except KindleForbiddenIpError:
+                pair_lbl = "IP auf Kindle gesperrt (Sperrliste)" if is_de else "IP blocked on Kindle"
+            except HomeAssistantError:
+                pair_lbl = "Kindle nicht erreichbar" if is_de else "Kindle unreachable"
+
+        if ha_tok_cfg is True:
+            ha_lbl = "Vorhanden" if is_de else "Configured"
+        elif ha_tok_cfg is False:
+            ha_lbl = "Fehlt" if is_de else "Missing"
+        else:
+            ha_lbl = "Unbekannt" if is_de else "Unknown"
+        return pair_lbl, ha_lbl
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show form and push profile to Kindle without storing the token in HA options."""
+        """Show unified 2-field pairing + HA token dialog (auto-resolves HA URL & keeps dashboard)."""
         errors: dict[str, str] = {}
         coordinator: KindleCoordinator | None = getattr(self.config_entry, "runtime_data", None)
         target_host = str(self.config_entry.data.get(CONF_HOST, ""))
+        target_port = int(self.config_entry.data.get(CONF_PORT, DEFAULT_PORT))
+        existing_api_token = str(self.config_entry.data.get(CONF_ACCESS_TOKEN, "") or "").strip()
+
         suggested_url = await async_resolve_default_ha_url(self.hass, target_host)
-        ha_dashboards = get_ha_dashboards(self.hass)
-        known_paths = [path for path, _label in ha_dashboards]
-        kindle_dash = str(
+        needs_manual_url = not bool(suggested_url)
+        cur_dash = str(
             ((coordinator.data or {}).get("ha_dashboard_path") if coordinator else None)
             or DEFAULT_DASHBOARD_PATH
         )
-        if kindle_dash in known_paths:
-            cur_dash = kindle_dash
-        elif DEFAULT_DASHBOARD_PATH in known_paths:
-            cur_dash = DEFAULT_DASHBOARD_PATH
-        elif known_paths:
-            cur_dash = known_paths[0]
-        else:
-            cur_dash = kindle_dash
 
         if user_input is not None:
-            raw_url = str(user_input.get(ATTR_HA_URL, "") or "").strip()
-            raw_token = str(user_input.get(ATTR_HA_TOKEN, "") or "").strip()
-            raw_dash = str(user_input.get(ATTR_HA_DASHBOARD_PATH, "") or "").strip()
-            activate = bool(user_input.get(ATTR_ACTIVATE, True))
+            raw_pin_or_tok = str(user_input.get(CONF_ACCESS_TOKEN, "") or "").strip()
+            raw_url = str(user_input.get(ATTR_HA_URL, suggested_url) or "").strip()
+            raw_ha_token = str(user_input.get(ATTR_HA_TOKEN, "") or "").strip()
 
-            try:
-                clean_url = normalize_ha_url(raw_url)
-            except ValueError:
-                errors[ATTR_HA_URL] = "invalid_url"
-                clean_url = raw_url
+            if not raw_pin_or_tok and not raw_ha_token:
+                errors["base"] = "nothing_provided"
+            else:
+                active_api_token = existing_api_token
+                paired_now = False
 
-            if not raw_token:
-                errors[ATTR_HA_TOKEN] = "missing_token"
-
-            try:
-                clean_dash = validate_dashboard_path(raw_dash)
-            except ValueError:
-                errors[ATTR_HA_DASHBOARD_PATH] = "invalid_dashboard_path"
-                clean_dash = raw_dash
-
-            if not errors:
-                if coordinator is None:
-                    errors["base"] = "cannot_connect"
-                else:
+                # Step A: If 6-digit PIN (or manual API token) was entered, pair/verify first
+                if raw_pin_or_tok:
                     try:
-                        await coordinator.async_push_ha_profile(
-                            ha_url=clean_url,
-                            ha_token=raw_token,
-                            dashboard_path=clean_dash,
-                            activate=activate,
+                        if pairing_crypto.is_pairing_pin(raw_pin_or_tok):
+                            active_api_token, _st = await async_pair_kindle_with_pin(
+                                self.hass, target_host, target_port, raw_pin_or_tok
+                            )
+                        else:
+                            await async_verify_kindle_token(
+                                self.hass, target_host, target_port, raw_pin_or_tok
+                            )
+                            active_api_token = raw_pin_or_tok
+                    except KindlePairingError as err:
+                        errors["base"] = (
+                            err.reason
+                            if err.reason
+                            in (
+                                "pairing_not_active",
+                                "invalid_pin",
+                                "pairing_locked",
+                                "pairing_ip_mismatch",
+                            )
+                            else "invalid_auth"
                         )
+                    except KindleAuthError:
+                        errors["base"] = "invalid_auth"
+                    except KindleForbiddenIpError:
+                        errors["base"] = "forbidden_ip"
                     except HomeAssistantError:
                         errors["base"] = "cannot_connect"
                     else:
-                        # Do not persist ha_token inside Home Assistant's config_entries storage
-                        return self.async_create_entry(title="", data={})
+                        paired_now = True
+                        self.hass.config_entries.async_update_entry(
+                            self.config_entry,
+                            data={**self.config_entry.data, CONF_ACCESS_TOKEN: active_api_token},
+                        )
+                        if coordinator is not None:
+                            coordinator.token = active_api_token
+
+                # Step B: If HA Long-Lived Access Token was entered, push HA profile using active API token
+                if not errors and raw_ha_token:
+                    try:
+                        clean_url = normalize_ha_url(raw_url)
+                    except ValueError:
+                        errors[ATTR_HA_URL] = "invalid_url"
+                        needs_manual_url = True
+                        clean_url = raw_url
+
+                    if not errors:
+                        if not active_api_token:
+                            errors["base"] = "invalid_auth"
+                        else:
+                            try:
+                                await async_push_ha_profile_direct(
+                                    self.hass,
+                                    host=target_host,
+                                    port=target_port,
+                                    api_token=active_api_token,
+                                    ha_url=clean_url,
+                                    ha_token=raw_ha_token,
+                                    dashboard_path=cur_dash,
+                                    activate=True,
+                                )
+                            except KindleAuthError:
+                                errors["base"] = "invalid_auth"
+                            except KindleForbiddenIpError:
+                                errors["base"] = "forbidden_ip"
+                            except HomeAssistantError:
+                                errors["base"] = "cannot_connect"
+
+                if not errors:
+                    if coordinator is not None:
+                        await coordinator.async_request_refresh()
+                    # Never store ha_token inside Home Assistant's config_entries or options
+                    return self.async_create_entry(title="", data={})
+
+                if paired_now:
+                    existing_api_token = active_api_token
 
             suggested_url = raw_url or suggested_url
-            cur_dash = raw_dash or cur_dash
 
-        dash_options: list[selector.SelectOptionDict] = [
-            selector.SelectOptionDict(value=path, label=label)
-            for path, label in ha_dashboards
-        ]
-        if cur_dash and cur_dash not in known_paths:
-            dash_options.append(selector.SelectOptionDict(value=cur_dash, label=cur_dash))
-
-        schema = vol.Schema(
-            {
-                vol.Required(ATTR_HA_URL, default=suggested_url): str,
-                vol.Required(ATTR_HA_TOKEN, default=""): PASSWORD_SELECTOR,
-                vol.Required(ATTR_HA_DASHBOARD_PATH, default=cur_dash): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=dash_options,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                        custom_value=True,
-                    )
-                ),
-                vol.Required(ATTR_ACTIVATE, default=True): bool,
-            }
+        pair_status, ha_token_status = await self._async_probe_status_labels(
+            target_host,
+            target_port,
+            existing_api_token,
+            dict(coordinator.data or {}) if coordinator is not None else {},
         )
-        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+
+        fields: dict[Any, Any] = {
+            vol.Optional(CONF_ACCESS_TOKEN, default=""): PIN_SELECTOR,
+        }
+        if needs_manual_url:
+            fields[vol.Required(ATTR_HA_URL, default=suggested_url)] = str
+        fields[vol.Optional(ATTR_HA_TOKEN, default="")] = PASSWORD_SELECTOR
+
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(fields),
+            errors=errors,
+            description_placeholders={
+                "host": target_host,
+                "pairing_status": pair_status,
+                "ha_token_status": ha_token_status,
+                "ha_url": suggested_url or "-",
+            },
+        )

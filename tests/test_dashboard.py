@@ -941,10 +941,6 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
     """Tests for client IP access control, HA host profiles, and on-device host switching."""
 
     def test_ip_validation_and_ha_profile_storage(self) -> None:
-        self.assertEqual(common.validate_ip_filter_mode("ALLOWLIST"), "allowlist")
-        with self.assertRaises(ValueError):
-            common.validate_ip_filter_mode("invalid")
-
         self.assertEqual(common.validate_ip_list("192.0.2.10, 192.0.2.10, 192.0.2.20"), "192.0.2.10,192.0.2.20")
         with self.assertRaises(ValueError):
             common.validate_ip_list("192.0.2.10;rm -rf /")
@@ -970,8 +966,6 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             get_status_cb=lambda: {"ok": True},
             dispatch_cmd_cb=lambda cmd: {"ok": True, "action": cmd.get("action")},
             host="127.0.0.1",
-            ip_filter_mode="blacklist",
-            allowed_ips=[],
             blocked_ips=["192.0.2.55"],
         )
         srv.start()
@@ -1005,8 +999,8 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             self.assertIn("192.0.2.55", seen)
             self.assertFalse(seen["192.0.2.55"]["last_allowed"])
 
-            # Switch to allowlist and approve 192.0.2.55 -> now HTTP 200
-            srv.set_ip_policy(mode="allowlist", allowed_ips=["192.0.2.55"], blocked_ips=[])
+            # Unblock 192.0.2.55 -> now HTTP 200
+            srv.set_blocked_ips([])
             with urllib.request.urlopen(url_status, timeout=3) as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertTrue(json.loads(resp.read().decode("utf-8"))["ok"])
@@ -1041,7 +1035,6 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
                 hits = renderer.render_clients_screen(
                     out_path=out,
                     clients=sample_clients,
-                    filter_mode="allowlist",
                     active_ha_url="http://192.0.2.10:8123",
                     telemetry={"batt": "80%", "fl": 10},
                     last_action="OK",
@@ -1050,10 +1043,28 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
                     self.assertEqual(im.size, (w, h))
                     self.assertEqual(im.mode, "L")
                 hit_kinds = [k for k, _r, _p in hits]
-                self.assertIn("clients_toggle_mode", hit_kinds)
+                self.assertNotIn("clients_toggle_mode", hit_kinds)
                 self.assertIn("client_toggle_allow", hit_kinds)
                 self.assertIn("client_use_ha", hit_kinds)
+                self.assertIn("client_pair", hit_kinds)
+                self.assertIn("clients_pair_new", hit_kinds)
                 self.assertIn("clients_close", hit_kinds)
+
+                # Dashboard bottom bar must NOT include the old IPs button
+                dash_out = os.path.join(tmp, f"dash_no_ips_{w}x{h}.png")
+                dash_hits = renderer.render_view(
+                    out_path=dash_out,
+                    views=[{"title": "Overview", "cards": []}],
+                    view_idx=0,
+                    states={},
+                    history_map={},
+                    chart_hours_overrides={},
+                    telemetry={"batt": "80%", "fl": 10},
+                    last_action="OK",
+                    ha_sync_str="12:00:00",
+                    show_controls=True,
+                )
+                self.assertNotIn("clients", {k for k, _r, _p in dash_hits})
 
             # Verify TouchDashboardApp toggle mode, block/allow IP, and switch HA host
             cfg_path = os.path.join(tmp, "config.sh")
@@ -1064,8 +1075,6 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
                     f'HA_URL="http://192.0.2.10:8123"\n'
                     f'HA_TOKEN="tok_primary"\n'
                     f'HA_DASHBOARD_PATH="kindle-dashboard"\n'
-                    f'IP_FILTER_MODE="blacklist"\n'
-                    f'ALLOWED_IPS=""\n'
                     f'BLOCKED_IPS=""\n'
                 )
 
@@ -1095,21 +1104,17 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             self.assertEqual((redraw, flash), (True, True))
             self.assertTrue(app.clients_screen_active)
 
-            # Toggle filter mode to allowlist
+            # Block then allow 192.0.2.49
             app.hit_boxes = [
-                ("clients_toggle_mode", (16, 132, 742, 182), None),
                 ("client_toggle_allow", (480, 200, 600, 260), "192.0.2.49"),
                 ("client_use_ha", (610, 200, 730, 260), "192.0.2.49"),
                 ("clients_close", (380, 924, 742, 1008), None),
             ]
-            redraw, _ = app.handle_gesture(200, 150, 200, 150)
-            self.assertTrue(redraw)
-            self.assertEqual(app.ip_filter_mode, "allowlist")
-            self.assertEqual(common.parse_config(cfg_path)["IP_FILTER_MODE"], "allowlist")
-
-            # Allow 192.0.2.49 then block it
             app.handle_gesture(540, 230, 540, 230)
-            self.assertIn("192.0.2.49", app.allowed_ips)
+            self.assertIn("192.0.2.49", app.blocked_ips)
+            self.assertFalse(app._is_ip_allowed("192.0.2.49"))
+            app.handle_gesture(540, 230, 540, 230)
+            self.assertNotIn("192.0.2.49", app.blocked_ips)
             self.assertTrue(app._is_ip_allowed("192.0.2.49"))
             app.handle_gesture(540, 230, 540, 230)
             self.assertIn("192.0.2.49", app.blocked_ips)
@@ -1250,37 +1255,56 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
                     self.assertEqual(im.size, (mw, mh))
                     self.assertEqual(im.mode, "L")
                 mkinds = {k for k, _r, _p in m_hits}
-                self.assertTrue(
-                    {"menu_close", "menu_sleep", "menu_sleep_once", "menu_clients", "menu_open_options", "menu_exit", "menu_refresh"}.issubset(mkinds)
-                )
+                self.assertEqual(mkinds, {"menu_close", "menu_sleep", "menu_open_options", "menu_exit"})
+                self.assertNotIn("menu_sleep_once", mkinds)
+                self.assertNotIn("menu_refresh", mkinds)
+                self.assertNotIn("menu_clients", mkinds)
+                self.assertNotIn("menu_rotate_api_token", mkinds)
 
-                o_out = os.path.join(tmp, f"menu_opts_{mw}x{mh}.png")
-                o_hits = m_rend.render_menu_screen(
-                    out_path=o_out,
-                    info=menu_info,
-                    telemetry={"batt": "80%", "fl": 10},
-                    last_action="OK",
-                    submenu="options",
-                )
-                with Image.open(o_out) as im:
-                    self.assertEqual(im.size, (mw, mh))
-                    self.assertEqual(im.mode, "L")
-                okinds = {k for k, _r, _p in o_hits}
+                all_opt_kinds: set[str] = set()
+                for opage in range(4):
+                    o_out = os.path.join(tmp, f"menu_opts_{mw}x{mh}_p{opage}.png")
+                    o_hits = m_rend.render_menu_screen(
+                        out_path=o_out,
+                        info=menu_info,
+                        telemetry={"batt": "80%", "fl": 10},
+                        last_action="OK",
+                        submenu="options",
+                        options_page=opage,
+                    )
+                    with Image.open(o_out) as im:
+                        self.assertEqual(im.size, (mw, mh))
+                        self.assertEqual(im.mode, "L")
+                    okinds = {k for k, _r, _p in o_hits}
+                    self.assertTrue({"menu_options_prev", "menu_back_main", "menu_options_next"}.issubset(okinds))
+                    self.assertNotIn("menu_close", okinds)
+                    all_opt_kinds.update(okinds)
                 self.assertTrue(
                     {
+                        "menu_clients",
                         "menu_toggle_lang",
-                        "menu_toggle_controls",
-                        "menu_toggle_autostart",
                         "menu_toggle_upstart",
                         "menu_enroll_pattern",
                         "menu_clear_pattern",
                         "menu_cycle_lock",
                         "menu_toggle_remote_update",
+                        "menu_cycle_charge_start",
+                        "menu_cycle_charge_end",
+                        "menu_open_gestures",
                         "menu_reboot",
                         "menu_back_main",
-                        "menu_close",
-                    }.issubset(okinds)
+                    }.issubset(all_opt_kinds)
                 )
+                # When upstart is installed, Page 3 shows menu_toggle_autostart instead of menu_toggle_upstart
+                inst_hits = m_rend.render_menu_screen(
+                    out_path=os.path.join(tmp, f"menu_opts_{mw}x{mh}_inst.png"),
+                    info={**menu_info, "upstart_installed": True},
+                    telemetry={"batt": "80%", "fl": 10},
+                    last_action="OK",
+                    submenu="options",
+                    options_page=2,
+                )
+                self.assertIn("menu_toggle_autostart", {k for k, _r, _p in inst_hits})
 
             app.hit_boxes = [("menu", (600, 924, 742, 1008), None)]
             redraw_m, flash_m = app.handle_gesture(650, 960, 650, 960)
@@ -1304,9 +1328,13 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             self.assertEqual(app.handle_gesture(150, 150, 150, 150), (True, True))
             self.assertEqual(app.menu_submenu, "main")
 
-            # Toggle Remote Update opt-in (off -> on -> off) and verify config.sh persistence
+            # Toggle Remote Update opt-in: blocked while unpaired, succeeds once paired
             self.assertFalse(app.allow_remote_update)
             app.hit_boxes = [("menu_toggle_remote_update", (100, 100, 300, 200), None)]
+            self.assertEqual(app.handle_gesture(150, 150, 150, 150), (True, False))
+            self.assertFalse(app.allow_remote_update)
+
+            _, app.ha_profiles = common.set_client_pairing_token("192.0.2.88", "paired-tok-abc", path=profiles_path)
             self.assertEqual(app.handle_gesture(150, 150, 150, 150), (True, False))
             self.assertTrue(app.allow_remote_update)
             self.assertEqual(common.parse_config(cfg_path)["ALLOW_REMOTE_UPDATE"], "1")
@@ -1399,6 +1427,7 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
         expected_tar, expected_files = build_bundle.build_bundle_bytes()
 
         self.assertEqual(meta["version"], manifest["version"])
+        self.assertEqual(touch_dashboard.SW_VERSION, manifest["version"])
         self.assertEqual(meta["sha256"], hashlib.sha256(tar_bytes).hexdigest())
         self.assertEqual(tar_bytes, expected_tar)
         self.assertEqual(meta["files"], expected_files)
@@ -1444,6 +1473,7 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
             orig_cfg_text = (
                 'HA_URL="http://192.0.2.10:8123"\n'
                 'HA_TOKEN="keep-secret-token"\n'
+                'API_TOKEN="upd-tok"\n'
                 'ALLOW_REMOTE_UPDATE="0"\n'
                 f'LOG_FILE="{os.path.join(tmp, "upd.log")}"\n'
             )
@@ -1525,6 +1555,249 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
                 for hnd in list(app.logger.handlers):
                     hnd.close()
                     app.logger.removeHandler(hnd)
+
+    def test_speke_pairing_per_instance_tokens_revocation_and_security(self) -> None:
+        from unittest import mock
+        import pairing_crypto
+
+        # 1. Unpaired server refuses /api/control, /api/update (401) and /api/pair/* when closed (403)
+        with tempfile.TemporaryDirectory() as tmp:
+            usid_path = os.path.join(tmp, "usid")
+            key_path = os.path.join(tmp, "local.key")
+            with open(usid_path, "w", encoding="ascii") as fh:
+                fh.write("B0D4220134567890")
+            cfg_path = os.path.join(tmp, "config.sh")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    'HA_URL="http://192.0.2.10:8123"\n'
+                    'HA_TOKEN=""\n'
+                    'API_TOKEN=""\n'
+                    'ALLOW_REMOTE_UPDATE="1"\n'
+                    f'LOG_FILE="{os.path.join(tmp, "pair.log")}"\n'
+                )
+
+            with mock.patch.object(secret_store, "USID_PATH", usid_path), mock.patch.object(
+                secret_store, "LOCAL_KEY_PATH", key_path
+            ):
+                app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+                app._device_id = "TESTDEV1"
+                app._pairing_session = pairing_crypto.PairingSession("TESTDEV1")
+                # Remote Update must be forced OFF while unpaired
+                self.assertFalse(app.allow_remote_update)
+                self.assertFalse(app._has_any_api_token())
+
+                srv = device_server.KindleApiServer(
+                    host="127.0.0.1",
+                    port=0,
+                    get_status_cb=app.get_api_status,
+                    dispatch_cmd_cb=lambda cmd: {"ok": True, "action": cmd.get("action"), "status": app.get_api_status()},
+                    api_token="",
+                    client_tokens={},
+                    pairing_cb=app.handle_pairing_request,
+                )
+                app._api_server = srv
+                srv.start()
+                base = f"http://127.0.0.1:{srv.server_port}"
+                try:
+                    # Control & Update refused with 401 api_token_not_configured
+                    for path, body in (
+                        ("/api/control", json.dumps({"action": "verify_auth"}).encode("utf-8")),
+                        ("/api/update", b"fake-tar-bytes"),
+                    ):
+                        req = urllib.request.Request(
+                            f"{base}{path}",
+                            data=body,
+                            method="POST",
+                            headers={"Content-Type": "application/json"},
+                        )
+                        with self.assertRaises(urllib.error.HTTPError) as ctx:
+                            urllib.request.urlopen(req, timeout=3)
+                        self.assertEqual(ctx.exception.code, 401)
+                        self.assertEqual(json.loads(ctx.exception.read().decode("utf-8")).get("error"), "api_token_not_configured")
+                        ctx.exception.close()
+
+                    # Pairing hello refused with 403 while closed
+                    req_closed = urllib.request.Request(
+                        f"{base}/api/pair/hello",
+                        data=b"{}",
+                        method="POST",
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_cl:
+                        urllib.request.urlopen(req_closed, timeout=3)
+                    self.assertEqual(ctx_cl.exception.code, 403)
+                    self.assertEqual(json.loads(ctx_cl.exception.read().decode("utf-8")).get("error"), "pairing_not_active")
+                    ctx_cl.exception.close()
+
+                    # 2. Wrong PIN x3 -> locks & closes pairing permanently (no auto-regenerate!)
+                    p_info = app._pairing_session.start(target_ip="")
+                    real_pin = p_info["pin"]
+                    wrong_pin = f"{(int(real_pin) + 1) % 1_000_000:06d}"
+
+                    for attempt in range(1, 4):
+                        req_h = urllib.request.Request(f"{base}/api/pair/hello", data=b"{}", method="POST", headers={"Content-Type": "application/json"})
+                        with urllib.request.urlopen(req_h, timeout=3) as r_h:
+                            h_data = json.loads(r_h.read().decode("utf-8"))
+                        cpub, cha, _ck, _tok = pairing_crypto.client_compute_exchange(
+                            wrong_pin, h_data["device_id"], h_data["nonce"], h_data["device_pub"]
+                        )
+                        req_f = urllib.request.Request(
+                            f"{base}/api/pair/finish",
+                            data=json.dumps({"nonce": h_data["nonce"], "client_pub": cpub, "confirm": cha}).encode("utf-8"),
+                            method="POST",
+                            headers={"Content-Type": "application/json"},
+                        )
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_w:
+                            urllib.request.urlopen(req_f, timeout=3)
+                        self.assertEqual(ctx_w.exception.code, 401)
+                        w_payload = json.loads(ctx_w.exception.read().decode("utf-8"))
+                        self.assertEqual(w_payload.get("error"), "invalid_pin")
+                        self.assertEqual(w_payload.get("attempts_remaining"), 3 - attempt)
+                        self.assertEqual(w_payload.get("locked"), attempt == 3)
+                        ctx_w.exception.close()
+
+                    # Session must now be closed with reason max_attempts
+                    st_locked = app._pairing_session.status()
+                    self.assertFalse(st_locked["active"])
+                    self.assertEqual(st_locked["closed_reason"], "max_attempts")
+
+                    # Render pairing screen in LOCKED state across resolutions
+                    for pw, ph in ((600, 800), (758, 1024)):
+                        pr = eink_renderer.EinkDashboardRenderer(width=pw, height=ph, lang="de")
+                        p_out = os.path.join(tmp, f"pair_locked_{pw}x{ph}.png")
+                        p_hits = pr.render_pairing_screen(
+                            out_path=p_out,
+                            pairing_info=st_locked,
+                            device_ip="192.0.2.5",
+                            api_port=8099,
+                            telemetry={"batt": "80%", "fl": 8, "fl_max": 24},
+                            last_action="Locked",
+                        )
+                        with Image.open(p_out) as im:
+                            self.assertEqual(im.size, (pw, ph))
+                        self.assertTrue({"pairing_new_code", "pairing_cancel"}.issubset({k for k, _r, _p in p_hits}))
+
+                    # 3. Small-subgroup attack rejection (B = 1 and B = P - 1)
+                    p_info2 = app._pairing_session.start(target_ip="")
+                    req_h2 = urllib.request.Request(f"{base}/api/pair/hello", data=b"{}", method="POST", headers={"Content-Type": "application/json"})
+                    with urllib.request.urlopen(req_h2, timeout=3) as r_h2:
+                        h2 = json.loads(r_h2.read().decode("utf-8"))
+                    for bad_pub in ("0000000000000001", format(pairing_crypto.P - 1, "x"), "not-hex"):
+                        req_badpub = urllib.request.Request(
+                            f"{base}/api/pair/finish",
+                            data=json.dumps({"nonce": h2["nonce"], "client_pub": bad_pub, "confirm": "00" * 32}).encode("utf-8"),
+                            method="POST",
+                            headers={"Content-Type": "application/json"},
+                        )
+                        with self.assertRaises(urllib.error.HTTPError) as ctx_bp:
+                            urllib.request.urlopen(req_badpub, timeout=3)
+                        self.assertEqual(ctx_bp.exception.code, 400)
+                        self.assertEqual(json.loads(ctx_bp.exception.read().decode("utf-8")).get("error"), "invalid_public_key")
+                        ctx_bp.exception.close()
+
+                    # 4. Successful SPEKE-DH pairing derives identical 256-bit token, encrypts on disk, and authenticates /api/control
+                    formatted_pin = pairing_crypto.format_pin_display(p_info2["pin"])
+                    cpub2, cha2, expected_ck2, client_api_token = pairing_crypto.client_compute_exchange(
+                        formatted_pin, h2["device_id"], h2["nonce"], h2["device_pub"]
+                    )
+                    self.assertGreaterEqual(len(client_api_token), 40)
+                    req_ok_f = urllib.request.Request(
+                        f"{base}/api/pair/finish",
+                        data=json.dumps(
+                            {"nonce": h2["nonce"], "client_pub": cpub2, "confirm": cha2, "client_id": "ha-uuid-1"}
+                        ).encode("utf-8"),
+                        method="POST",
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with urllib.request.urlopen(req_ok_f, timeout=3) as r_ok:
+                        self.assertEqual(r_ok.status, 200)
+                        ok_data = json.loads(r_ok.read().decode("utf-8"))
+                    self.assertTrue(ok_data.get("ok"))
+                    self.assertTrue(pairing_crypto.verify_server_confirm(ok_data["confirm"], expected_ck2))
+                    self.assertFalse(ok_data["status"]["ha_token_configured"])
+                    self.assertTrue(ok_data["status"]["api_token_configured"])
+                    self.assertNotIn(client_api_token, json.dumps(ok_data))
+
+                    # Persisted encrypted in ha_profiles.json
+                    with open(app.profiles_path, "r", encoding="utf-8") as fh:
+                        raw_prof = fh.read()
+                    self.assertIn("enc:v1:usid+key:", raw_prof)
+                    self.assertNotIn(client_api_token, raw_prof)
+
+                    # Authenticated /api/control works immediately with derived token
+                    req_ctrl = urllib.request.Request(
+                        f"{base}/api/control",
+                        data=json.dumps({"action": "verify_auth"}).encode("utf-8"),
+                        method="POST",
+                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {client_api_token}"},
+                    )
+                    with urllib.request.urlopen(req_ctrl, timeout=3) as r_ctrl:
+                        self.assertEqual(r_ctrl.status, 200)
+                        self.assertTrue(json.loads(r_ctrl.read().decode("utf-8")).get("ok"))
+
+                    # 5. Per-instance isolation & revocation preserves HA_TOKEN and auto-disables Remote Update when last revoked
+                    common.upsert_ha_profile("http://127.0.0.1:8123", "ha-llat-keep-me", "kindle-dashboard", path=app.profiles_path)
+                    common.set_client_pairing_token("192.0.2.99", "second-ha-paired-token", path=app.profiles_path)
+                    app.ha_profiles = common.load_ha_profiles(app.profiles_path)
+                    app._sync_api_tokens()
+
+                    # Enable Remote Update now that paired instances exist
+                    app.menu_screen_active = True
+                    app.menu_submenu = "options"
+                    app.hit_boxes = [("menu_toggle_remote_update", (10, 10, 100, 100), None)]
+                    app.handle_gesture(50, 50, 50, 50)
+                    self.assertTrue(app.allow_remote_update)
+
+                    # Revoke 127.0.0.1 -> its API token is rejected (401), HA_TOKEN preserved, 192.0.2.99 still works
+                    common.revoke_client_pairing_token("127.0.0.1", path=app.profiles_path)
+                    app.ha_profiles = common.load_ha_profiles(app.profiles_path)
+                    app._sync_api_tokens()
+                    self.assertEqual(app.ha_profiles["127.0.0.1"]["token"], "ha-llat-keep-me")
+                    self.assertEqual(app.ha_profiles["127.0.0.1"]["pairing_state"], "revoked")
+                    self.assertTrue(app.allow_remote_update)  # 192.0.2.99 still paired
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_rev:
+                        urllib.request.urlopen(req_ctrl, timeout=3)
+                    self.assertEqual(ctx_rev.exception.code, 401)
+                    ctx_rev.exception.close()
+
+                    req_ctrl2 = urllib.request.Request(
+                        f"{base}/api/control",
+                        data=json.dumps({"action": "verify_auth"}).encode("utf-8"),
+                        method="POST",
+                        headers={"Content-Type": "application/json", "Authorization": "Bearer second-ha-paired-token"},
+                    )
+                    with urllib.request.urlopen(req_ctrl2, timeout=3) as r_ctrl2:
+                        self.assertEqual(r_ctrl2.status, 200)
+
+                    # Revoke last remaining instance -> Remote Update automatically turns OFF
+                    common.revoke_client_pairing_token("192.0.2.99", path=app.profiles_path)
+                    app.ha_profiles = common.load_ha_profiles(app.profiles_path)
+                    app._sync_api_tokens()
+                    self.assertFalse(app.allow_remote_update)
+
+                    # 6. Bounded RAM seen-clients cap (max 15, evicts oldest unpaired first)
+                    srv.set_client_tokens({"192.0.2.50": "keep-paired"})
+                    srv.record_client("192.0.2.50", "/api/status", True)
+                    for i in range(25):
+                        srv.record_client(f"198.51.100.{i + 1}", "/api/status", True)
+                    seen = srv.get_seen_clients()
+                    self.assertLessEqual(len(seen), device_server.KindleApiServer.MAX_SEEN_CLIENTS)
+                    self.assertIn("192.0.2.50", seen)
+
+                    # 7. Priority sort in _build_client_entries: Active HA -> Paired -> Unpaired
+                    app.cfg["HA_URL"] = "http://192.0.2.10:8123"
+                    common.set_client_pairing_token("192.0.2.50", "keep-paired", path=app.profiles_path)
+                    app.ha_profiles = common.load_ha_profiles(app.profiles_path)
+                    entries = app._build_client_entries()
+                    self.assertEqual(entries[0]["ip"], "192.0.2.10")
+                    self.assertEqual(entries[1]["ip"], "192.0.2.50")
+                    self.assertEqual(entries[1]["pairing_state"], "paired")
+                finally:
+                    srv.stop()
+                    for hnd in list(app.logger.handlers):
+                        hnd.close()
+                        app.logger.removeHandler(hnd)
 
     def test_sleep_wakeup_telemetry_push_to_ha(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1635,6 +1908,7 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
                     info={"on_charge_start": app.on_charge_start, "on_charge_end": app.on_charge_end},
                     telemetry={"batt": "90%", "fl": 4, "fl_max": 24},
                     submenu="options",
+                    options_page=2,
                 )
                 start_hit = next((h for h in hits if h[0] == "menu_cycle_charge_start"), None)
                 end_hit = next((h for h in hits if h[0] == "menu_cycle_charge_end"), None)
@@ -1796,9 +2070,9 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
                 )
             app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
             try:
-                # Open Gestures screen from Options submenu
+                # Open Gestures screen from Options submenu (Page 2: Display & Gestures)
                 opt_png = os.path.join(tmp, "opts.png")
-                opt_hits = app.renderer.render_menu_screen(opt_png, info={}, telemetry={"batt": "90%", "fl": 4, "fl_max": 24}, submenu="options")
+                opt_hits = app.renderer.render_menu_screen(opt_png, info={}, telemetry={"batt": "90%", "fl": 4, "fl_max": 24}, submenu="options", options_page=1)
                 g_btn = next((h for h in opt_hits if h[0] == "menu_open_gestures"), None)
                 self.assertIsNotNone(g_btn)
                 app.menu_screen_active = True

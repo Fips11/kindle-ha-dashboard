@@ -41,6 +41,7 @@ import eink_renderer  # noqa: E402
 import gesture_engine  # noqa: E402
 import ha_client  # noqa: E402
 import i18n  # noqa: E402
+import pairing_crypto  # noqa: E402
 import pattern_lock  # noqa: E402
 
 WIDTH = eink_renderer.WIDTH
@@ -54,7 +55,7 @@ EXIT_SWITCH_TO_INTERACTIVE = 10
 TELEMETRY_EVENT = "kindle_ha_dashboard_telemetry"
 COVER_EVENT = "kindle_ha_dashboard_cover"
 GESTURE_EVENT = "kindle_ha_dashboard_gesture"
-SW_VERSION = "1.12.0"
+SW_VERSION = "1.13.0"
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
@@ -232,7 +233,7 @@ def cycle_hours(current_hours: int) -> int:
 class TouchDashboardApp:
     """Multi-page Lovelace-backed E-Ink Touch Dashboard with swipe & native charts."""
 
-    def __init__(self, cfg_path: str = common.CFG_FILE) -> None:
+    def __init__(self, cfg_path: str = common.CFG_FILE, auto_generate_api_token: bool = False) -> None:
         self.cfg_path = cfg_path
         self.cfg = common.parse_config(cfg_path)
         max_bytes = int(self.cfg.get("LOG_MAX_BYTES", common.DEFAULT_LOG_MAX_BYTES) or common.DEFAULT_LOG_MAX_BYTES)
@@ -283,7 +284,22 @@ class TouchDashboardApp:
         except ValueError:
             self.on_charge_end = "wake_interactive"
         self._last_charger_present: Optional[bool] = common.read_charger_present()
-        self.allow_remote_update = str(self.cfg.get("ALLOW_REMOTE_UPDATE", "0")).strip() == "1"
+        self.api_token = str(self.cfg.get("API_TOKEN") or "").strip()
+        if not self.api_token and auto_generate_api_token:
+            try:
+                self.api_token = common.ensure_api_token(self.cfg, self.cfg_path)
+                self.logger.info("Generated initial API_TOKEN and stored it encrypted in config.sh")
+            except Exception as exc:
+                self.logger.warning("Failed to generate/save API_TOKEN: %s", exc)
+                self.api_token = ""
+        self.profiles_path = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "ha_profiles.json")
+        self.blocked_ips = common.parse_ip_list(self.cfg.get("BLOCKED_IPS", ""))
+        self.ha_profiles = common.load_ha_profiles(self.profiles_path)
+        self._seed_current_ha_profile()
+        self._ha_token_status: Dict[str, str] = {}
+        self.allow_remote_update = (
+            str(self.cfg.get("ALLOW_REMOTE_UPDATE", "0")).strip() == "1" and self._has_any_api_token()
+        )
         self._pending_sleep_handoff = False
         self._pending_reboot = False
         self._pending_restart = False
@@ -301,8 +317,11 @@ class TouchDashboardApp:
         self.lockout_until = 0.0
         self.lock_feedback_msg = ""
         self.clients_screen_active = False
+        self.pairing_screen_active = False
+        self._pairing_target_ip = ""
         self.menu_screen_active = False
         self.menu_submenu = "main"
+        self.options_page = 0
         self.gestures_screen_active = False
         self.gesture_enroll_active = False
         self._enroll_target_id = ""
@@ -313,12 +332,6 @@ class TouchDashboardApp:
         self._last_gesture_info: Optional[Dict[str, Any]] = None
         self.gestures_path = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "gestures.json")
         self.gesture_store = gesture_engine.load_gesture_store(self.gestures_path)
-        self.profiles_path = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "ha_profiles.json")
-        self.ip_filter_mode = self._normalize_ip_filter_mode(self.cfg.get("IP_FILTER_MODE", "blacklist"))
-        self.allowed_ips = common.parse_ip_list(self.cfg.get("ALLOWED_IPS", ""))
-        self.blocked_ips = common.parse_ip_list(self.cfg.get("BLOCKED_IPS", ""))
-        self.ha_profiles = common.load_ha_profiles(self.profiles_path)
-        self._seed_current_ha_profile()
         try:
             if common.migrate_plaintext_secrets(self.cfg_path, self.profiles_path):
                 self.logger.info("Migrated plaintext tokens to device-encrypted storage")
@@ -339,6 +352,7 @@ class TouchDashboardApp:
         self._ip = ip
         self._mac = mac
         self._device_id = device_server.get_device_id(mac)
+        self._pairing_session = pairing_crypto.PairingSession(self._device_id)
         self.logger.info(
             "Hardware detected: %s (%sx%s), fbink=%s, touch=%s bounds=%s, wlan=%s",
             self.model_name,
@@ -391,12 +405,25 @@ class TouchDashboardApp:
 
         self.view_idx = max(0, min(self.view_idx, len(self.views) - 1))
 
-        try:
-            self.states = ha_client.fetch_states(base_url, token)
-            self.ha_sync_str = time.strftime("%H:%M:%S")
-        except Exception as exc:
-            self.logger.warning("HA states error: %s", exc)
-            self.last_action = i18n.t(self.ui_lang, "states_error", err=type(exc).__name__)
+        active_host = common.extract_host_from_url(base_url)
+        if not str(token or "").strip():
+            if active_host:
+                self._ha_token_status[active_host] = "missing"
+        else:
+            try:
+                self.states = ha_client.fetch_states(base_url, token)
+                self.ha_sync_str = time.strftime("%H:%M:%S")
+                if active_host:
+                    self._ha_token_status[active_host] = "valid"
+            except Exception as exc:
+                self.logger.warning("HA states error: %s", exc)
+                self.last_action = i18n.t(self.ui_lang, "states_error", err=type(exc).__name__)
+                if active_host:
+                    status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                    if status_code in (401, 403) or "401" in str(exc):
+                        self._ha_token_status[active_host] = "invalid"
+                    elif active_host not in self._ha_token_status:
+                        self._ha_token_status[active_host] = "present"
 
         self.load_view_history(force=force_history)
 
@@ -458,12 +485,23 @@ class TouchDashboardApp:
         cur = time.time() if now is None else now
         return cur < self.unlocked_until
 
-    @staticmethod
-    def _normalize_ip_filter_mode(raw: Any) -> str:
-        try:
-            return common.validate_ip_filter_mode(str(raw or "blacklist"))
-        except ValueError:
-            return "blacklist"
+    def _has_any_api_token(self) -> bool:
+        """Return True when at least one paired HA instance token or manual API_TOKEN is active."""
+        return bool(self.api_token) or bool(common.get_paired_api_tokens(self.ha_profiles))
+
+    def _sync_api_tokens(self) -> None:
+        """Push active per-instance paired tokens to the HTTP server and enforce Remote Update guard."""
+        paired = common.get_paired_api_tokens(self.ha_profiles)
+        if self._api_server is not None:
+            self._api_server.set_client_tokens(paired)
+            self._api_server.set_api_token(self.api_token)
+        if not self._has_any_api_token() and self.allow_remote_update:
+            self.allow_remote_update = False
+            self.cfg["ALLOW_REMOTE_UPDATE"] = "0"
+            try:
+                common.update_config_values({"ALLOW_REMOTE_UPDATE": "0"}, self.cfg_path)
+            except Exception as exc:
+                self.logger.warning("Failed to disable ALLOW_REMOTE_UPDATE after last revoke: %s", exc)
 
     def _seed_current_ha_profile(self) -> None:
         """Ensure the currently active HA_URL/token is remembered in ha_profiles.json."""
@@ -475,15 +513,20 @@ class TouchDashboardApp:
             return
         cur_token = str(self.cfg.get("HA_TOKEN", "") or "").strip()
         cur_dash = str(self.cfg.get("HA_DASHBOARD_PATH", "kindle-dashboard") or "kindle-dashboard").strip()
-        existing = self.ha_profiles.get(host)
+        existing = self.ha_profiles.get(host) or {}
         if existing and existing.get("url") == cur_url.rstrip("/") and (existing.get("token") == cur_token or not cur_token):
             return
         if existing and not cur_token:
             cur_token = existing.get("token", "")
+        api_tok = str(existing.get("api_token") or "").strip()
+        pairing_state = "paired" if api_tok else str(existing.get("pairing_state") or "none")
         self.ha_profiles[host] = {
             "url": cur_url.rstrip("/"),
             "token": cur_token,
             "dashboard_path": cur_dash,
+            "api_token": api_tok,
+            "pairing_state": pairing_state,
+            "client_id": str(existing.get("client_id") or "").strip(),
         }
         if cur_token:
             try:
@@ -494,19 +537,11 @@ class TouchDashboardApp:
     def _is_ip_allowed(self, ip: str) -> bool:
         if ip in ("127.0.0.1", "::1"):
             return True
-        if ip in self.blocked_ips:
-            return False
-        if self.ip_filter_mode == "allowlist":
-            return ip in self.allowed_ips
-        return True
+        return ip not in self.blocked_ips
 
     def _sync_ip_policy(self) -> None:
         if self._api_server is not None:
-            self._api_server.set_ip_policy(
-                mode=self.ip_filter_mode,
-                allowed_ips=self.allowed_ips,
-                blocked_ips=self.blocked_ips,
-            )
+            self._api_server.set_blocked_ips(self.blocked_ips)
 
     def _build_client_entries(self) -> List[Dict[str, Any]]:
         """Combine seen API clients, IP filter lists, and saved HA profiles for UI display."""
@@ -528,7 +563,6 @@ class TouchDashboardApp:
             ([active_host] if active_host else [])
             + list(seen_map.keys())
             + list(self.ha_profiles.keys())
-            + list(self.allowed_ips)
             + list(self.blocked_ips)
         ):
             if candidate and candidate not in ("127.0.0.1", "::1") and candidate not in all_hosts:
@@ -547,6 +581,16 @@ class TouchDashboardApp:
             else:
                 ha_url = f"http://{host}:8123"
             has_token = bool(profile.get("token")) or (is_active and bool(str(self.cfg.get("HA_TOKEN", "") or "").strip()))
+            api_tok = str(profile.get("api_token") or "").strip()
+            pairing_state = (
+                "paired"
+                if api_tok
+                else ("revoked" if str(profile.get("pairing_state") or "").lower() == "revoked" else "none")
+            )
+            if not has_token:
+                ha_token_status = "missing"
+            else:
+                ha_token_status = self._ha_token_status.get(host, "present")
             last_seen_ts = float(seen["last_seen"]) if seen and seen.get("last_seen") is not None else None
             age_sec = int(max(0.0, now - last_seen_ts)) if last_seen_ts is not None else None
             entries.append(
@@ -555,13 +599,22 @@ class TouchDashboardApp:
                     "allowed": self._is_ip_allowed(host),
                     "is_active_ha": is_active,
                     "has_token": has_token,
+                    "pairing_state": pairing_state,
+                    "ha_token_status": ha_token_status,
                     "last_seen_age_sec": age_sec,
                     "last_seen_ts": last_seen_ts or 0.0,
                     "ha_url": ha_url,
                 }
             )
 
-        entries.sort(key=lambda e: (not e["is_active_ha"], -e["last_seen_ts"], e["ip"]))
+        entries.sort(
+            key=lambda e: (
+                not e["is_active_ha"],
+                e["pairing_state"] != "paired",
+                -e["last_seen_ts"],
+                e["ip"],
+            )
+        )
         return entries
 
     def _switch_ha_host(self, host: str) -> None:
@@ -581,27 +634,23 @@ class TouchDashboardApp:
 
         target_url = common.validate_ha_url(target_url)
 
-        # Ensure the selected HA host is permitted by the local IP filter
+        # Ensure the selected HA host is not blocked
         try:
             ip_norm = common.validate_ip_address(host)
             if ip_norm in self.blocked_ips:
                 self.blocked_ips = [x for x in self.blocked_ips if x != ip_norm]
-            if self.ip_filter_mode == "allowlist" and ip_norm not in self.allowed_ips:
-                self.allowed_ips.append(ip_norm)
         except ValueError:
             pass
 
         self.cfg["HA_URL"] = target_url
         self.cfg["HA_TOKEN"] = target_token
         self.cfg["HA_DASHBOARD_PATH"] = target_dash
-        self.cfg["ALLOWED_IPS"] = ",".join(self.allowed_ips)
         self.cfg["BLOCKED_IPS"] = ",".join(self.blocked_ips)
         common.update_config_values(
             {
                 "HA_URL": target_url,
                 "HA_TOKEN": target_token,
                 "HA_DASHBOARD_PATH": target_dash,
-                "ALLOWED_IPS": self.cfg["ALLOWED_IPS"],
                 "BLOCKED_IPS": self.cfg["BLOCKED_IPS"],
             },
             self.cfg_path,
@@ -622,6 +671,7 @@ class TouchDashboardApp:
         self.clients_screen_active = False
         self.menu_screen_active = False
         self.menu_submenu = "main"
+        self.options_page = 0
         self.load_data(force_config=True, force_history=True)
         if target_token:
             self.last_action = i18n.t(self.ui_lang, "clients_switched_ha", host=target_url)
@@ -934,17 +984,27 @@ class TouchDashboardApp:
                 telemetry=telemetry,
                 last_action=self.last_action,
             )
+        elif self.pairing_screen_active:
+            api_port = self._api_server.server_port if self._api_server is not None else int(self.cfg.get("API_PORT", "8099") or 8099)
+            self.hit_boxes = self.renderer.render_pairing_screen(
+                out_path=out_path,
+                pairing_info=self._pairing_session.status(),
+                device_ip=self._ip or "-",
+                api_port=api_port,
+                telemetry=telemetry,
+                last_action=self.last_action,
+            )
         elif self.clients_screen_active:
             self.hit_boxes = self.renderer.render_clients_screen(
                 out_path=out_path,
                 clients=self._build_client_entries(),
-                filter_mode=self.ip_filter_mode,
                 active_ha_url=str(self.cfg.get("HA_URL", "") or ""),
                 telemetry=telemetry,
                 last_action=self.last_action,
             )
         elif self.menu_screen_active:
             autostart_path = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "autostart")
+            paired_cnt = len(common.get_paired_api_tokens(self.ha_profiles))
             self.hit_boxes = self.renderer.render_menu_screen(
                 out_path=out_path,
                 info={
@@ -956,12 +1016,15 @@ class TouchDashboardApp:
                     "show_controls": bool(self.show_controls),
                     "lock_mode": self.lock_mode,
                     "remote_update_enabled": bool(self.allow_remote_update),
+                    "paired_count": paired_cnt,
+                    "has_manual_token": bool(self.api_token),
                     "on_charge_start": self.on_charge_start,
                     "on_charge_end": self.on_charge_end,
                 },
                 telemetry=telemetry,
                 last_action=self.last_action,
                 submenu=self.menu_submenu,
+                options_page=self.options_page,
             )
         else:
             hist_map = self.load_view_history(force=False)
@@ -1099,10 +1162,11 @@ class TouchDashboardApp:
             "ui_lang": self.ui_lang,
             "show_controls": bool(self.show_controls),
             "remote_update_enabled": bool(self.allow_remote_update),
+            "api_token_configured": self._has_any_api_token(),
+            "paired_clients_count": len(common.get_paired_api_tokens(self.ha_profiles)),
+            "ha_token_configured": bool(str(self.cfg.get("HA_TOKEN") or "").strip()),
             "on_charge_start": self.on_charge_start,
             "on_charge_end": self.on_charge_end,
-            "ip_filter_mode": self.ip_filter_mode,
-            "allowed_ips": list(self.allowed_ips),
             "blocked_ips": list(self.blocked_ips),
             "gestures_updated_ts": self.gesture_store.get("updated_ts", 0),
             "gestures_count": len(self.gesture_store.get("templates") or []),
@@ -1160,6 +1224,62 @@ class TouchDashboardApp:
         wait_sec = 30.0 if action == "apply_update" else 8.0
         return self._enqueue_main_command(cmd, timeout=wait_sec)
 
+    def _execute_pairing_step(
+        self,
+        step: str,
+        client_ip: str,
+        body: Dict[str, Any],
+    ) -> Tuple[int, Dict[str, Any], bool, bool]:
+        """Run one SPEKE pairing step on the main thread. Returns (code, payload, redraw, flash)."""
+        if step == "hello":
+            code, payload = self._pairing_session.handle_hello(client_ip)
+            return code, payload, False, False
+
+        if step == "finish":
+            code, payload, derived_token = self._pairing_session.handle_finish(
+                client_ip=client_ip,
+                nonce_hex=str(body.get("nonce") or ""),
+                client_pub_hex=str(body.get("client_pub") or ""),
+                confirm_ha=str(body.get("confirm") or ""),
+            )
+            if code == 200 and derived_token:
+                client_id = str(body.get("client_id") or "").strip()
+                host_key, profiles = common.set_client_pairing_token(
+                    host=client_ip or "unknown",
+                    api_token=derived_token,
+                    client_id=client_id,
+                    path=self.profiles_path,
+                )
+                self.ha_profiles = profiles
+                self._sync_api_tokens()
+                self.pairing_screen_active = False
+                self.clients_screen_active = True
+                self.last_action = i18n.t(self.ui_lang, "clients_paired_toast", ip=host_key)
+                self.logger.info("SPEKE pairing succeeded for HA instance %s", host_key)
+                payload["status"] = self._refresh_status_snapshot()
+                return 200, payload, True, True
+            if code == 401:
+                return 401, payload, bool(self.pairing_screen_active), False
+            return code, payload, False, False
+
+        return 400, {"ok": False, "error": "unknown_pairing_step"}, False, False
+
+    def handle_pairing_request(
+        self,
+        step: str,
+        client_ip: str,
+        body: Dict[str, Any],
+    ) -> Tuple[int, Dict[str, Any]]:
+        """HTTP server callback for /api/pair/hello and /api/pair/finish."""
+        if self._wake_w is not None and self.running:
+            res = self._enqueue_main_command(
+                {"action": "_pairing_step", "step": step, "client_ip": client_ip, "body": dict(body or {})},
+                timeout=8.0,
+            )
+            return int(res.get("status_code") or 500), dict(res.get("payload") or {"ok": False, "error": "pairing_error"})
+        code, payload, _redraw, _flash = self._execute_pairing_step(step, client_ip, body)
+        return code, payload
+
     def _process_pending_commands(self) -> Tuple[bool, bool, bool]:
         """Execute queued API commands on the main loop. Returns (redraw, flash, refresh_timer)."""
         redraw = False
@@ -1177,6 +1297,21 @@ class TouchDashboardApp:
                 if action == "_refresh_status":
                     snap = self._refresh_status_snapshot()
                     box.update({"ok": True, "action": action, "status": snap})
+                    done.set()
+                    continue
+                if action == "_pairing_step":
+                    raw_body = cmd.get("body")
+                    pair_body: Dict[str, Any] = raw_body if isinstance(raw_body, dict) else {}
+                    p_code, p_payload, p_redraw, p_flash = self._execute_pairing_step(
+                        step=str(cmd.get("step") or ""),
+                        client_ip=str(cmd.get("client_ip") or ""),
+                        body=pair_body,
+                    )
+                    if p_redraw:
+                        redraw = True
+                    if p_flash:
+                        flash = True
+                    box.update({"status_code": p_code, "payload": p_payload})
                     done.set()
                     continue
                 elif action == "set_frontlight":
@@ -1332,6 +1467,8 @@ class TouchDashboardApp:
                         path=self.profiles_path,
                     )
                     self.ha_profiles = profiles
+                    if ha_token:
+                        self._ha_token_status[host] = "present"
                     if bool(cmd.get("activate", False)):
                         self._switch_ha_host(host)
                         redraw = True
@@ -1362,14 +1499,28 @@ class TouchDashboardApp:
                     flash = False
                 elif action == "import_gestures":
                     raw_store = cmd.get("store")
+                    if not isinstance(raw_store, dict):
+                        raise ValueError("Missing gestures store dict")
                     self.gesture_store = gesture_engine.save_gesture_store(self.gestures_path, raw_store)
                     self.last_action = i18n.t(self.ui_lang, "ha_config_saved")
                     redraw = bool(self.gestures_screen_active)
+                    flash = False
+                elif action == "verify_auth":
+                    redraw = False
                     flash = False
                 elif action == "export_gestures":
                     redraw = False
                     flash = False
                 elif action == "apply_update":
+                    if not self._has_any_api_token():
+                        box.update(
+                            {
+                                "ok": False,
+                                "status_code": 401,
+                                "error": "An active paired HA instance or API_TOKEN is required before Remote Update can be used",
+                            }
+                        )
+                        continue
                     if not self.allow_remote_update:
                         box.update(
                             {
@@ -1825,31 +1976,25 @@ class TouchDashboardApp:
                 return (True, True)
             if action == "menu_open_options":
                 self.menu_submenu = "options"
+                self.options_page = 0
                 self.last_action = i18n.t(self.ui_lang, "menu_options_title")
                 return (True, True)
+            if action == "menu_options_prev":
+                self.options_page = (self.options_page - 1) % 4
+                self.last_action = i18n.t(self.ui_lang, f"menu_options_page_{self.options_page}")
+                return (True, False)
+            if action == "menu_options_next":
+                self.options_page = (self.options_page + 1) % 4
+                self.last_action = i18n.t(self.ui_lang, f"menu_options_page_{self.options_page}")
+                return (True, False)
             if action == "menu_back_main":
                 self.menu_submenu = "main"
                 self.last_action = i18n.t(self.ui_lang, "menu_title")
                 return (True, True)
-            if action == "menu_refresh":
-                self.history_cache.clear()
-                self.load_data(force_config=True, force_history=True)
-                self.last_action = i18n.t(self.ui_lang, "refreshed")
-                return (True, False)
             if action == "menu_sleep":
                 self._pending_sleep_handoff = True
                 self.running = False
                 self.last_action = i18n.t(self.ui_lang, "sleep_starting")
-                return (False, False)
-            if action == "menu_sleep_once":
-                orig_views = list(self.views)
-                orig_idx = self.view_idx
-                self.render_sleep_display(check_ha_wakeup=False)
-                self.views = orig_views
-                self.view_idx = orig_idx
-                self.menu_screen_active = False
-                self.menu_submenu = "main"
-                self.hit_boxes = [("refresh", (0, 0, self.width, self.height), None)]
                 return (False, False)
             if action == "menu_clients":
                 self.menu_screen_active = False
@@ -1892,6 +2037,10 @@ class TouchDashboardApp:
                         stderr=subprocess.DEVNULL,
                     )
                     if rc == 0:
+                        if subcmd == "install":
+                            flag = os.path.join(os.path.dirname(os.path.abspath(self.cfg_path)), "autostart")
+                            with open(flag, "a", encoding="ascii"):
+                                pass
                         st_lbl = i18n.t(self.ui_lang, "badge_on" if subcmd == "install" else "badge_off")
                         self.last_action = i18n.t(self.ui_lang, "menu_upstart_done", state=st_lbl)
                     else:
@@ -1901,6 +2050,9 @@ class TouchDashboardApp:
                     self.last_action = f"Error: {exc}"
                 return (True, False)
             if action == "menu_toggle_remote_update":
+                if not self.allow_remote_update and not self._has_any_api_token():
+                    self.last_action = i18n.t(self.ui_lang, "menu_remote_update_needs_token")
+                    return (True, False)
                 self.allow_remote_update = not self.allow_remote_update
                 val = "1" if self.allow_remote_update else "0"
                 self.cfg["ALLOW_REMOTE_UPDATE"] = val
@@ -1929,18 +2081,6 @@ class TouchDashboardApp:
                     self.logger.warning("Failed to clear pattern: %s", exc)
                 self.last_action = i18n.t(self.ui_lang, "menu_pattern_cleared")
                 return (True, False)
-            if action == "menu_toggle_controls":
-                self.show_controls = not self.show_controls
-                val = "1" if self.show_controls else "0"
-                self.cfg["SHOW_CONTROLS"] = val
-                try:
-                    common.update_config_values({"SHOW_CONTROLS": val}, self.cfg_path)
-                except Exception as exc:
-                    self.logger.warning("Failed to save SHOW_CONTROLS: %s", exc)
-                self.last_action = i18n.t(
-                    self.ui_lang, "controls_shown" if self.show_controls else "controls_hidden"
-                )
-                return (True, False)
             if action == "menu_cycle_lock":
                 if not self.lock_hash:
                     self.last_action = i18n.t(self.ui_lang, "lock_not_configured")
@@ -1956,8 +2096,8 @@ class TouchDashboardApp:
                 self.last_action = i18n.t(self.ui_lang, "menu_lock", mode=nxt)
                 return (True, False)
             if action == "menu_cycle_charge_start":
-                order = common.ON_CHARGE_START_MODES
-                nxt = order[(order.index(self.on_charge_start) + 1) % len(order)] if self.on_charge_start in order else "wake_interactive"
+                start_order = common.ON_CHARGE_START_MODES
+                nxt = start_order[(start_order.index(self.on_charge_start) + 1) % len(start_order)] if self.on_charge_start in start_order else "wake_interactive"
                 self.on_charge_start = nxt
                 self.cfg["ON_CHARGE_START"] = nxt
                 try:
@@ -1970,8 +2110,8 @@ class TouchDashboardApp:
                 )
                 return (True, False)
             if action == "menu_cycle_charge_end":
-                order = common.ON_CHARGE_END_MODES
-                nxt = order[(order.index(self.on_charge_end) + 1) % len(order)] if self.on_charge_end in order else "wake_interactive"
+                end_order = common.ON_CHARGE_END_MODES
+                nxt = end_order[(end_order.index(self.on_charge_end) + 1) % len(end_order)] if self.on_charge_end in end_order else "wake_interactive"
                 self.on_charge_end = nxt
                 self.cfg["ON_CHARGE_END"] = nxt
                 try:
@@ -2000,6 +2140,25 @@ class TouchDashboardApp:
                 return (False, False)
             return (False, False)
 
+        if self.pairing_screen_active:
+            if kind != "tap":
+                return (False, False)
+            hit = self.hit_test(cur_x, cur_y)
+            if not hit:
+                return (False, False)
+            action, _, _payload = hit
+            if action == "pairing_new_code":
+                self._pairing_session.start(target_ip=self._pairing_target_ip)
+                self.last_action = i18n.t(self.ui_lang, "pairing_title")
+                return (True, False)
+            if action == "pairing_cancel":
+                self._pairing_session.cancel("cancelled")
+                self.pairing_screen_active = False
+                self.clients_screen_active = True
+                self.last_action = i18n.t(self.ui_lang, "pairing_cancelled_toast")
+                return (True, True)
+            return (False, False)
+
         if self.clients_screen_active:
             if kind != "tap":
                 return (False, False)
@@ -2009,20 +2168,40 @@ class TouchDashboardApp:
             action, _, payload = hit
             if action == "clients_close":
                 self.clients_screen_active = False
-                self.menu_screen_active = False
-                self.last_action = i18n.t(self.ui_lang, "ready")
+                self.menu_screen_active = True
+                self.menu_submenu = "options"
+                self.last_action = i18n.t(self.ui_lang, "menu_options_title")
                 return (True, True)
             if action == "clients_refresh":
                 return (True, False)
-            if action == "clients_toggle_mode":
-                self.ip_filter_mode = "allowlist" if self.ip_filter_mode == "blacklist" else "blacklist"
-                self.cfg["IP_FILTER_MODE"] = self.ip_filter_mode
+            if action == "clients_pair_new":
+                self._pairing_target_ip = ""
+                self._pairing_session.start(target_ip="")
+                self.clients_screen_active = False
+                self.pairing_screen_active = True
+                self.last_action = i18n.t(self.ui_lang, "pairing_title")
+                return (True, True)
+            if action == "client_pair":
+                target_ip = str(payload or "").strip()
+                self._pairing_target_ip = target_ip
+                self._pairing_session.start(target_ip=target_ip)
+                self.clients_screen_active = False
+                self.pairing_screen_active = True
+                self.last_action = i18n.t(self.ui_lang, "pairing_title")
+                return (True, True)
+            if action == "client_revoke":
+                host = str(payload or "").strip()
+                if not host:
+                    return (False, False)
                 try:
-                    common.update_config_values({"IP_FILTER_MODE": self.ip_filter_mode}, self.cfg_path)
+                    _was_paired, profiles = common.revoke_client_pairing_token(host, self.profiles_path)
+                    self.ha_profiles = profiles
+                    self._sync_api_tokens()
+                    self.last_action = i18n.t(self.ui_lang, "clients_revoked_toast", ip=host)
+                    self.logger.info("Revoked pairing for HA instance %s (HA token preserved)", host)
                 except Exception as exc:
-                    self.logger.warning("Failed to save IP_FILTER_MODE: %s", exc)
-                self._sync_ip_policy()
-                self.last_action = i18n.t(self.ui_lang, "clients_mode_set", mode=self.ip_filter_mode)
+                    self.logger.warning("Failed to revoke pairing for %s: %s", host, exc)
+                    self.last_action = f"Error: {exc}"
                 return (True, False)
             if action == "client_toggle_allow":
                 try:
@@ -2030,24 +2209,17 @@ class TouchDashboardApp:
                 except ValueError:
                     return (False, False)
                 if self._is_ip_allowed(ip):
-                    self.allowed_ips = [x for x in self.allowed_ips if x != ip]
                     if ip not in self.blocked_ips:
                         self.blocked_ips.append(ip)
                     self.last_action = i18n.t(self.ui_lang, "clients_ip_blocked", ip=ip)
                 else:
                     self.blocked_ips = [x for x in self.blocked_ips if x != ip]
-                    if ip not in self.allowed_ips:
-                        self.allowed_ips.append(ip)
                     self.last_action = i18n.t(self.ui_lang, "clients_ip_allowed", ip=ip)
-                self.cfg["ALLOWED_IPS"] = ",".join(self.allowed_ips)
                 self.cfg["BLOCKED_IPS"] = ",".join(self.blocked_ips)
                 try:
-                    common.update_config_values(
-                        {"ALLOWED_IPS": self.cfg["ALLOWED_IPS"], "BLOCKED_IPS": self.cfg["BLOCKED_IPS"]},
-                        self.cfg_path,
-                    )
+                    common.update_config_values({"BLOCKED_IPS": self.cfg["BLOCKED_IPS"]}, self.cfg_path)
                 except Exception as exc:
-                    self.logger.warning("Failed to save IP filter lists: %s", exc)
+                    self.logger.warning("Failed to save BLOCKED_IPS: %s", exc)
                 self._sync_ip_policy()
                 return (True, False)
             if action == "client_use_ha":
@@ -2571,14 +2743,13 @@ class TouchDashboardApp:
         self._wake_w = wake_w
 
         api_port = int(self.cfg.get("API_PORT", "8099") or 8099)
-        api_token = self.cfg.get("API_TOKEN", "")
         self._api_server = device_server.KindleApiServer(
             port=api_port,
             get_status_cb=self.get_api_status,
             dispatch_cmd_cb=self.dispatch_api_command,
-            api_token=api_token,
-            ip_filter_mode=self.ip_filter_mode,
-            allowed_ips=self.allowed_ips,
+            api_token=self.api_token,
+            client_tokens=common.get_paired_api_tokens(self.ha_profiles),
+            pairing_cb=self.handle_pairing_request,
             blocked_ips=self.blocked_ips,
         )
         self._api_server.start()
@@ -2649,6 +2820,8 @@ class TouchDashboardApp:
                     timeout = min(timeout, 1.0)
                 if self.lock_mode == "full" and self.is_lock_enabled() and self.is_unlocked() and not self.lock_screen_active:
                     timeout = min(timeout, max(1.0, self.unlocked_until - now_loop))
+                if self.pairing_screen_active:
+                    timeout = min(timeout, 15.0)
                 if pending_strokes:
                     timeout = min(timeout, 0.25)
 
@@ -2682,6 +2855,9 @@ class TouchDashboardApp:
                         self.lock_screen_active = True
                         self.lock_feedback_msg = ""
                         self.render_current(flash=True)
+                    elif self.pairing_screen_active:
+                        # Refresh remaining PIN countdown / transition to EXPIRED automatically
+                        self.render_current(flash=False)
                     elif (time.time() - last_refresh_ts) >= current_refresh_sec():
                         self.load_data(force_config=False, force_history=True)
                         if not self.lock_screen_active:

@@ -70,7 +70,8 @@ def get_or_create_local_key(key_path: Optional[str] = None, create: bool = True)
     raw_key = os.urandom(32)
     tmp_path = f"{key_path}.tmp.{os.getpid()}"
     try:
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp_path, flags, 0o600)
         try:
             os.write(fd, raw_key)
             os.fsync(fd)

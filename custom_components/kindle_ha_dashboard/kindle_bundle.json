@@ -1,7 +1,7 @@
 {
-  "version": "1.11.2",
-  "sha256": "c44921509a1c2c96ed75aea89fbe4938b563e7edd0c348587aad604dc959c35e",
-  "size": 80826,
+  "version": "1.13.0",
+  "sha256": "a5df6af5e32f27215f4621c65e71bbfcd462ac70623cac56f79f7a30c928156b",
+  "size": 90003,
   "files": [
     "bin/common.py",
     "bin/dashboard.sh",
@@ -11,6 +11,7 @@
     "bin/ha_client.py",
     "bin/i18n.py",
     "bin/install_autostart.sh",
+    "bin/pairing_crypto.py",
     "bin/pattern_lock.py",
     "bin/secret_store.py",
     "bin/touch_dashboard.py",

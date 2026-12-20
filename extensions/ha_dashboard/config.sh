@@ -35,14 +35,14 @@ AUTOSTART_MODE="interactive"
 FRONTLIGHT_LEVEL=""
 
 # Local HTTP API and mDNS announcement for Home Assistant
+# Pair Home Assistant via Menu -> Options -> HA Instances (6-digit SPEKE PIN -> per-instance encrypted token in ha_profiles.json).
+# Optional manual global API_TOKEN fallback (leave empty to use per-instance pairing only).
 API_PORT=8099
 API_TOKEN=""
 MDNS_ENABLED=1
-# Allow Home Assistant to push app updates over POST /api/update (0 = off, 1 = on; toggle in Menu -> Options)
+# Allow Home Assistant to push app updates over POST /api/update (0 = off, 1 = on; requires an active paired HA instance or API_TOKEN)
 ALLOW_REMOTE_UPDATE=0
-# Client IP filter: blacklist (allow all except blocked) | allowlist (approved IPs only)
-IP_FILTER_MODE="blacklist"
-ALLOWED_IPS=""
+# Blocked client IPs (comma-separated, managed via Menu -> Options -> HA Instances)
 BLOCKED_IPS=""
 
 # 3x3 pattern lock: off | control (actions only) | full (full lock screen)

@@ -78,7 +78,7 @@ When updating an existing install, add `-KeepConfig` (PowerShell) or `--keep-con
 
 #### Setting up boot autostart later
 
-If you installed over USB, you can install the Upstart boot service right from the Kindle via **`Menu -> Options -> Install Boot Service`** (runs `install_autostart.sh install` and remounts `/` read-only right after). Or over SSH:
+If you installed over USB, you can install the Upstart boot service right from the Kindle via **`Menu -> Options -> Page 3/4 (Charging & System) -> Install Autostart`** (runs `install_autostart.sh install`, enables autostart, and remounts `/` read-only right after). Or over SSH:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1 -KindleHost 192.168.1.50 -Action install
@@ -112,25 +112,19 @@ powershell -ExecutionPolicy Bypass -File .\scripts\deploy_ha_component.ps1 -HaHo
 
 ### 3. Pair & Push Credentials
 
-1. Start **KUAL -> HA Dashboard** on the Kindle.
+1. Start **KUAL -> HA Dashboard** on the Kindle and open **`Menu -> Options -> HA Instances`**. Tap **`+ Pair New HA Instance (6-digit PIN)`** (or **`Pair`** on an already listed IP) to display a temporary **6-digit PIN** (valid 3 minutes, closes automatically after 3 failed attempts).
 
 2. In Home Assistant, go to **Settings -> Devices & services**:
 
-   * **Same subnet:** The Kindle should show up under **Discovered** via mDNS (`_kindle-ha._tcp.local.`). Click **Configure**.
+   * **Same subnet:** The Kindle shows up under **Discovered** via mDNS (`_kindle-ha._tcp.local.`). Click **Configure**.
 
    * **Manual / VLAN / VPN:** Click **+ Add integration -> Kindle HA E-Ink Dashboard** and either pick a discovered device or enter the IP manually (default port `8099`).
 
-   * Leave `API Token (optional)` blank unless you set `API_TOKEN` in `config.sh`.
+   * **Step 1/2 (HA → Kindle, SPEKE Key Exchange):** Enter the **6-digit Pairing PIN** shown on the Kindle. Both sides run an ephemeral 2048-bit SPEKE Diffie-Hellman exchange to derive a unique per-instance 256-bit API token without sending it over the network (stored encrypted in `ha_profiles.json` on the Kindle).
 
-3. Push your HA token to the Kindle:
+   * **Step 2/2 (Kindle → HA, Optional HA Token Push):** If the Kindle has no Home Assistant token yet, Home Assistant immediately offers to push a **Long-Lived Access Token** (`Profile -> Security -> Long-Lived Access Tokens`) along with the auto-detected LAN IPv4 HA URL over the newly authenticated channel (or leave blank to skip and do it later under **Configure**, where both pairing and the HA token live in one dialog).
 
-   * Create a Long-Lived Access Token in HA (`Profile -> Security -> Long-Lived Access Tokens`).
-
-   * Open **Settings -> Devices & services -> Kindle HA E-Ink Dashboard -> Configure**.
-
-   * Check the prefilled **Home Assistant URL** (auto-resolved to a LAN IPv4 address because Kindle's BusyBox can't resolve `.local` names), paste the token, pick your dashboard, and leave **Activate immediately on Kindle** checked.
-
-The token goes straight to `/mnt/us/extensions/ha_dashboard/ha_profiles.json` on the Kindle and is never saved in Home Assistant's config entries. You can also push profiles via the `kindle_ha_dashboard.push_ha_profile` service or over SSH:
+The `HA_TOKEN` goes straight to `/mnt/us/extensions/ha_dashboard/ha_profiles.json` on the Kindle and is never saved in Home Assistant's config entries. You can also manage or push profiles anytime via **Configure (Options)**, the `kindle_ha_dashboard.push_ha_profile` service, or over SSH:
 
 ```bash
 ssh -p 22 root@192.168.1.50 "/mnt/us/extensions/ha_dashboard/bin/dashboard.sh add_ha http://192.168.1.60:8123 YOUR_LONG_LIVED_TOKEN kindle-dashboard"
@@ -219,7 +213,7 @@ Optional Android-style 3x3 pattern lock (`LOCK_MODE="off"` by default). Patterns
 
   * `off`: Disabled.
 
-  * `control`: Dashboard stays visible; entity actions, `IPs`, and `Exit` ask for the pattern and stay unlocked for `LOCK_TIMEOUT_SEC` (`15–600 s`, default `60 s`).
+  * `control`: Dashboard stays visible; entity actions, `Menu`, and `Exit` ask for the pattern and stay unlocked for `LOCK_TIMEOUT_SEC` (`15–600 s`, default `60 s`).
 
   * `full`: Covers the screen with the lock screen after the timeout.
 
@@ -229,9 +223,13 @@ Optional Android-style 3x3 pattern lock (`LOCK_MODE="off"` by default). Patterns
 
 KUAL only shows a single `HA Dashboard` entry; everything else is behind the bottom bar's **`Menu`** button (the HTTP API on `:8099`, mDNS, and keepalive keep running while menus are open):
 
-* **Main Menu:** Back to dashboard, `Sleep Display (Low Power)`, `Update Sleep Display Once`, `Clients & HA Hosts (IPs)`, `Options`, or exit to KUAL.
+* **Main Menu:** 4 large buttons — `Back to Dashboard`, `Sleep Display (Low Power)`, `Options`, and `Exit App (KUAL)`. Tap the top black header bar on the dashboard anytime to hide/show the bottom control bar.
 
-* **Options:** Language (`EN`/`DE`), bottom bar toggle, autostart flag, Upstart boot service, pattern lock, lock mode, charger actions, `Remote Update` (`ON`/`OFF`), gestures/sliders, or reboot.
+* **Options (4 thematic pages, navigable via `« Prev` / `Back` / `Next »`):**
+  1. **Home Assistant & Updates:** `HA Instances`, `Remote Update` (`ON`/`OFF`).
+  2. **Display & Gestures:** Language (`EN`/`DE`), `Gestures & Sliders`.
+  3. **Charging & System:** `When Charging Starts`, `When Charging Ends`, `Install Autostart` / `Autostart: ON/OFF`, `Restart Kindle`.
+  4. **Security (Pattern Lock):** `Lock Mode`, `Set Pattern (3x3)`, `Remove Pattern`.
 
 * **Language via CLI:**
 
@@ -240,9 +238,13 @@ KUAL only shows a single `HA Dashboard` entry; everything else is behind the bot
   /mnt/us/extensions/ha_dashboard/bin/dashboard.sh set_lang en
   ```
 
-* **Clients & HA Hosts (`IPs`):** Lists every IP that has hit `:8099` plus saved HA profiles:
+* **HA Instances (`Menu -> Options -> HA Instances`):** Lists active, paired, and recently seen LAN HA instances (bounded in RAM for unpaired IPs):
 
-  * Switch between `Blacklist` (default; allow all except blocked) and `Allowlist` (only approved IPs; everyone else gets `403`), and `Block`/`Allow` individual IPs (`IP_FILTER_MODE`, `ALLOWED_IPS`, `BLOCKED_IPS`).
+  * Shows both **Pairing status** (`Valid` / `None` / `Revoked`) and **HA-Token status** (`Valid` / `Saved` / `Invalid (401)` / `Missing`) per instance.
+
+  * Tap **`Pair`** (or **`+ Pair New HA Instance`**) to open the 6-digit SPEKE PIN screen, or **`Revoke`** to immediately revoke that instance's API token while keeping its saved `HA_TOKEN`.
+
+  * Tap **`Block`** / **`Allow`** on individual IPs (`BLOCKED_IPS`).
 
   * Tap **`Use HA`** on any saved profile to switch `HA_URL`, `HA_TOKEN`, and dashboard path in one tap.
 
@@ -274,9 +276,9 @@ If auto-detection misses something on your model, override `FBINK_BIN`, `TOUCH_D
 
 * **Use a non-admin HA user:** `HA_TOKEN` and `API_TOKEN` are stored on the Kindle in device-bound `enc:v1:` format inside `config.sh` and `ha_profiles.json`, derived from the device serial and a 32-byte key in `/var/local/ha_dashboard.key`. If that key or serial changes, just re-push the token from HA or SSH.
 
-* **Keep port `8099` local:** Don't expose it to the internet. On shared networks, set `API_TOKEN` in `config.sh` and enter it in the HA integration (`POST /api/control` and `POST /api/update` require it; `GET /api/status` stays open for discovery).
+* **Mandatory local API authentication (per-instance SPEKE pairing):** By default, no caller is authorized (`POST /api/control` and `POST /api/update` return `401` until paired). Opening **`Menu -> Options -> HA Instances`** on the Kindle starts a 180-second, 3-attempt 6-digit PIN SPEKE Diffie-Hellman handshake (RFC 3526 Group 14, 2048-bit) that derives a unique 256-bit Bearer token per HA instance without transmitting it over the network, stores it device-encrypted (`enc:v1:`) in `ha_profiles.json`, and allows individual revocation anytime. `GET /api/status` stays open for discovery and never exposes tokens.
 
-* **Remote updates are opt-in:** `ALLOW_REMOTE_UPDATE=0` by default and can only be toggled on the Kindle or via SSH. On shared LANs, combine it with `API_TOKEN` or `Allowlist` mode, or turn it back off after updating.
+* **Remote updates are opt-in and pairing-gated:** `ALLOW_REMOTE_UPDATE=0` by default, can only be toggled on the Kindle (or via SSH), cannot be switched on while no paired HA instance (or manual `API_TOKEN`) exists, and turns off automatically if the last pairing is revoked.
 
 * **Sensitive controls:** Keep locks, alarms, or garage doors off dashboards that anyone can tap unless Pattern Lock is on.
 

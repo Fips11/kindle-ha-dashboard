@@ -2,40 +2,73 @@
   "config": {
     "step": {
       "user": {
-        "title": "Kindle HA E-Ink Dashboard auswählen",
-        "description": "Wähle einen im lokalen Netzwerk gefundenen Kindle aus oder gib die IP-Adresse manuell ein.",
+        "title": "Schritt 1/2: Kindle HA E-Ink Dashboard koppeln",
+        "description": "Wähle einen im Netzwerk gefundenen Kindle oder gib die IP manuell ein. Öffne auf dem Kindle **Menü → Optionen → HA-Instanzen** und tippe auf **Koppeln**, um die 6-stellige PIN anzuzeigen.",
         "data": {
           "device": "Kindle-Gerät",
-          "access_token": "API-Token (optional)"
+          "access_token": "6-stellige Kopplungs-PIN vom Kindle (HA → Kindle)"
+        },
+        "data_description": {
+          "access_token": "Erlaubt Home Assistant, den Kindle zu steuern und Updates zu senden. Sicherer SPEKE-Schlüsselaustausch (manuelles API-Token wird ebenfalls akzeptiert)."
         }
       },
       "manual": {
-        "title": "Kindle HA E-Ink Dashboard verbinden",
-        "description": "Verbindung zum lokalen HTTP-Endpunkt auf dem Kindle konfigurieren.",
+        "title": "Schritt 1/2: Kindle verbinden & koppeln",
+        "description": "Gib die Kindle-IP und die 6-stellige Kopplungs-PIN aus **Menü → Optionen → HA-Instanzen** auf dem Kindle ein.",
         "data": {
           "host": "Host / IP-Adresse",
           "port": "API-Port",
-          "access_token": "API-Token (optional)"
+          "access_token": "6-stellige Kopplungs-PIN vom Kindle (HA → Kindle)"
+        },
+        "data_description": {
+          "access_token": "Erlaubt Home Assistant, den Kindle zu steuern und Updates zu senden (sichtbare 6-stellige PIN vom Kindle-Display)."
         }
       },
       "zeroconf_confirm": {
-        "title": "Kindle gefunden: {name}",
-        "description": "Möchtest du **{name}** (`{host}:{port}`) zu Home Assistant hinzufügen?",
+        "title": "Schritt 1/2: {name} koppeln",
+        "description": "Kopple **{name}** (`{host}:{port}`) mit Home Assistant. Öffne auf dem Kindle **Menü → Optionen → HA-Instanzen** und tippe auf **Koppeln**, um die 6-stellige PIN anzuzeigen.",
         "data": {
-          "access_token": "API-Token (optional)"
+          "access_token": "6-stellige Kopplungs-PIN vom Kindle (HA → Kindle)"
+        },
+        "data_description": {
+          "access_token": "Erlaubt Home Assistant, den Kindle zu steuern und Updates zu senden."
+        }
+      },
+      "ha_profile": {
+        "title": "Schritt 2/2: Home-Assistant-Token an {name} senden",
+        "description": "Kopplung (**HA → Kindle**) erfolgreich! Damit der Kindle jetzt auch Dashboards laden und Geräte schalten darf (**Kindle → HA**), braucht er ein Home-Assistant-Token.\n\n**Woher?** In Home Assistant unten links auf dein **Profil → Sicherheit → Langlebige Zugangstoken → Token erstellen**.\n\nDer Kindle erhält automatisch die erkannte HA-Adresse (`{ha_url}`). Das gewünschte Dashboard wählst du danach direkt auf der Geräteseite, oder lässt das Feld zum Überspringen leer.",
+        "data": {
+          "ha_url": "Home-Assistant-URL (IPv4 nutzen, kein .local)",
+          "ha_token": "HA Long-Lived Access Token (Kindle → HA, optional)"
+        },
+        "data_description": {
+          "ha_token": "Erlaubt dem Kindle, Dashboards zu laden und Entitäten zu schalten. Wird nur auf dem Kindle gespeichert (nie in HA)."
         }
       },
       "reconfigure": {
         "title": "Kindle-Verbindung neu konfigurieren",
+        "description": "IP/Port anpassen oder eine neue 6-stellige Kopplungs-PIN aus **Menü → Optionen → HA-Instanzen** auf dem Kindle eingeben. PIN leer lassen, um das bestehende Pairing zu behalten.",
         "data": {
           "host": "Host / IP-Adresse",
           "port": "API-Port",
-          "access_token": "API-Token (leer lassen zum Beibehalten)"
+          "access_token": "Neue 6-stellige Kopplungs-PIN vom Kindle (optional)"
+        },
+        "data_description": {
+          "access_token": "Erneuert die Steuerung HA → Kindle. Leer lassen, um das bestehende Pairing zu behalten."
         }
       }
     },
     "error": {
-      "cannot_connect": "Verbindung zum Kindle fehlgeschlagen (/api/status nicht erreichbar)."
+      "cannot_connect": "Verbindung zum Kindle fehlgeschlagen (Gerät nicht erreichbar).",
+      "forbidden_ip": "Diese Home-Assistant-IP ist auf dem Kindle gesperrt. Prüfe Menü → Optionen → HA-Instanzen und tippe auf Freigeben.",
+      "invalid_auth": "Authentifizierung abgelehnt. Über Menü → Optionen → HA-Instanzen auf dem Kindle neu koppeln.",
+      "missing_token": "Bitte die 6-stellige Kopplungs-PIN vom Kindle eingeben.",
+      "pairing_not_active": "Kopplungsmodus auf dem Kindle ist nicht aktiv. Öffne Menü → Optionen → HA-Instanzen und tippe auf Koppeln.",
+      "invalid_pin": "Falsche 6-stellige Kopplungs-PIN. Code auf dem Kindle prüfen und erneut versuchen.",
+      "pairing_locked": "Kopplung nach 3 Fehlversuchen beendet. Auf dem Kindle 'Neuer Code' tippen.",
+      "pairing_ip_mismatch": "Kopplung auf dem Kindle wurde für eine andere IP gestartet. Auf dem Kindle '+ Neue HA-Instanz koppeln' tippen.",
+      "invalid_url": "Bitte eine gültige http://- oder https://-URL eingeben.",
+      "invalid_dashboard_path": "Der Dashboard-Pfad darf nur Buchstaben, Ziffern, Unterstriche und Bindestriche enthalten."
     },
     "abort": {
       "already_configured": "Dieser Kindle ist bereits konfiguriert.",
@@ -47,18 +80,29 @@
   "options": {
     "step": {
       "init": {
-        "title": "Home-Assistant-Profil an Kindle senden",
-        "description": "Sendet diese Home-Assistant-URL samt Long-Lived Access Token direkt an den Kindle (wird dort in ha_profiles.json gespeichert und nicht in den HA-Optionen abgelegt).",
+        "title": "Kindle koppeln & verbinden",
+        "description": "Kindle `{host}` (Ziel-URL: `{ha_url}`):\n\n1. **6-stellige Kopplungs-PIN (HA → Kindle):** Sichert die Verbindung von HA zum Kindle ab.\n   - Derzeitige PIN: **{pairing_status}**\n\n2. **HA Long-Lived Access Token (Kindle → HA):** Ermöglicht die Steuerung von HA durch den Kindle (nur auf dem Kindle gespeichert).\n   - Derzeitiges Token: **{ha_token_status}**\n\nLeer lassen behält den jeweils vorhandenen Wert.",
         "data": {
-          "ha_url": "Home-Assistant-URL (IPv4 nutzen, kein .local)",
-          "ha_token": "Long-Lived Access Token",
-          "ha_dashboard_path": "Dashboard-Pfad",
-          "activate": "Sofort auf dem Kindle aktivieren"
+          "access_token": "1. 6-stellige Kopplungs-PIN vom Kindle (sichert HA → Kindle)",
+          "ha_url": "Home-Assistant-URL (Fallback, IPv4 nutzen)",
+          "ha_token": "2. HA Long-Lived Access Token (ermöglicht Kindle → HA)"
+        },
+        "data_description": {
+          "access_token": "Abrufbar unter: Kindle Menü → Optionen → HA-Instanzen → Koppeln. Leer lassen behält das bestehende Pairing.",
+          "ha_url": "Nur nötig, falls HA keine LAN-IP automatisch ermitteln konnte.",
+          "ha_token": "Abrufbar unter: HA Profil → Sicherheit → Langlebige Zugangstoken. Leer lassen behält das Token auf dem Kindle."
         }
       }
     },
     "error": {
-      "cannot_connect": "Profil konnte nicht an den Kindle gesendet werden (Verbindung, API-Token und IP-Filter prüfen).",
+      "cannot_connect": "Verbindung zum Kindle fehlgeschlagen (Gerät nicht erreichbar).",
+      "forbidden_ip": "Diese Home-Assistant-IP ist auf dem Kindle gesperrt. Prüfe Menü → Optionen → HA-Instanzen und tippe auf Freigeben.",
+      "invalid_auth": "Kindle lehnt die Authentifizierung ab. Bitte oben zuerst die 6-stellige Kopplungs-PIN vom Kindle eingeben.",
+      "nothing_provided": "Bitte entweder die 6-stellige Kopplungs-PIN vom Kindle, ein Home-Assistant Long-Lived Access Token oder beides eingeben.",
+      "pairing_not_active": "Kopplungsmodus auf dem Kindle ist nicht aktiv. Öffne Menü → Optionen → HA-Instanzen und tippe auf Koppeln.",
+      "invalid_pin": "Falsche 6-stellige Kopplungs-PIN. Code auf dem Kindle prüfen und erneut versuchen.",
+      "pairing_locked": "Kopplung nach 3 Fehlversuchen beendet. Auf dem Kindle 'Neuer Code' tippen.",
+      "pairing_ip_mismatch": "Kopplung auf dem Kindle wurde für eine andere IP gestartet. Auf dem Kindle '+ Neue HA-Instanz koppeln' tippen.",
       "invalid_url": "Bitte eine gültige http://- oder https://-URL eingeben.",
       "missing_token": "Bitte ein Home-Assistant Long-Lived Access Token eingeben.",
       "invalid_dashboard_path": "Der Dashboard-Pfad darf nur Buchstaben, Ziffern, Unterstriche und Bindestriche enthalten."
