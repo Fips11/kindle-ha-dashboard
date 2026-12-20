@@ -19,6 +19,9 @@ HEIGHT = 1024
 
 ACTIVE_STATES = {"on", "heat", "heat_cool", "heating", "playing", "home", "open"}
 TOGGLE_DOMAINS = {"light", "switch", "fan", "input_boolean", "scene", "script", "automation", "climate"}
+PICTURE_CARD_TYPES = {"picture", "picture-entity"}
+CONTAINER_CARD_TYPES = {"horizontal-stack", "vertical-stack", "grid"}
+_RESAMPLE_LANCZOS = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
 
 HitBox = Tuple[str, Tuple[int, int, int, int], Any]
 
@@ -115,6 +118,27 @@ def flatten_view_cards(view: Dict[str, Any]) -> List[Dict[str, Any]]:
     return cards
 
 
+def iter_leaf_cards(cards: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return all leaf (non-container) cards in depth-first render order."""
+    out: List[Dict[str, Any]] = []
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        if card.get("type", "") in CONTAINER_CARD_TYPES:
+            out.extend(iter_leaf_cards(card.get("cards") or []))
+        else:
+            out.append(card)
+    return out
+
+
+def is_chart_card(card: Dict[str, Any]) -> bool:
+    """Return True if card is a supported Lovelace chart/graph card."""
+    ct = card.get("type", "")
+    return ct in ("history-graph", "statistics-graph", "custom:statistics-graph-chart-card") or (
+        ct == "sensor" and card.get("graph") == "line"
+    )
+
+
 def get_chart_key(card: Dict[str, Any], idx: int) -> str:
     """Return canonical chart identifier shared by history loader and renderer."""
     if card.get("type") == "sensor":
@@ -125,7 +149,7 @@ def get_chart_key(card: Dict[str, Any], idx: int) -> str:
 def collect_view_chart_entities(view: Dict[str, Any]) -> List[Tuple[str, int, List[str]]]:
     """Return list of (chart_key, default_hours, entity_ids) for all graph cards in view."""
     charts: List[Tuple[str, int, List[str]]] = []
-    for idx, card in enumerate(flatten_view_cards(view)):
+    for idx, card in enumerate(iter_leaf_cards(flatten_view_cards(view))):
         ctype = card.get("type", "")
         if ctype in ("history-graph", "statistics-graph", "custom:statistics-graph-chart-card"):
             eids: List[str] = []
@@ -141,6 +165,140 @@ def collect_view_chart_entities(view: Dict[str, Any]) -> List[Tuple[str, int, Li
             hours = int(card.get("hours_to_show") or 24)
             charts.append((key, hours, [card["entity"]]))
     return charts
+
+
+def is_picture_card(card: Dict[str, Any]) -> bool:
+    """Return True if card is a supported Lovelace picture card."""
+    return card.get("type", "") in PICTURE_CARD_TYPES
+
+
+def _entity_picture_url(entity_id: str, states: Dict[str, Dict[str, Any]]) -> str:
+    """Extract entity_picture URL/path for an entity, with camera_proxy fallback."""
+    eid = str(entity_id or "").strip()
+    if not eid:
+        return ""
+    st = states.get(eid)
+    attrs = (st or {}).get("attributes") or {}
+    ep = attrs.get("entity_picture")
+    if isinstance(ep, str) and ep.strip():
+        return ep.strip()
+    if eid.startswith("camera."):
+        return f"/api/camera_proxy/{eid}"
+    return ""
+
+
+def resolve_card_image_url(card: Dict[str, Any], states: Dict[str, Dict[str, Any]]) -> str:
+    """Return the image URL or HA-relative path for a picture / picture-entity card."""
+    ctype = card.get("type", "")
+    if ctype == "picture":
+        img_eid = card.get("image_entity")
+        if isinstance(img_eid, str) and img_eid.strip():
+            url = _entity_picture_url(img_eid, states)
+            if url:
+                return url
+        raw_img = card.get("image")
+        return raw_img.strip() if isinstance(raw_img, str) else ""
+
+    if ctype == "picture-entity":
+        cam_eid = card.get("camera_image")
+        if isinstance(cam_eid, str) and cam_eid.strip():
+            url = _entity_picture_url(cam_eid, states)
+            if url:
+                return url
+
+        eid = str(card.get("entity") or "").strip()
+        st = states.get(eid) if eid else None
+        raw_state = str((st or {}).get("state", ""))
+        state_images = card.get("state_image")
+        if isinstance(state_images, dict):
+            matched = state_images.get(raw_state)
+            if isinstance(matched, str) and matched.strip():
+                return matched.strip()
+
+        if eid:
+            url = _entity_picture_url(eid, states)
+            if url:
+                return url
+
+        raw_img = card.get("image")
+        return raw_img.strip() if isinstance(raw_img, str) else ""
+
+    return ""
+
+
+def collect_view_picture_urls(view: Dict[str, Any], states: Dict[str, Dict[str, Any]]) -> List[str]:
+    """Return deduplicated list of image URLs/paths referenced by picture cards in view."""
+    urls: List[str] = []
+    seen = set()
+    for card in iter_leaf_cards(flatten_view_cards(view)):
+        if not is_picture_card(card):
+            continue
+        url = resolve_card_image_url(card, states)
+        if url and url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
+def _parse_aspect_ratio(raw: Any) -> Optional[float]:
+    """Parse Lovelace aspect_ratio ('16:9', '4:3', '50%', or float) into height/width ratio."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val if val > 0.05 else None
+    s = str(raw).strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("%"):
+            val = float(s[:-1].strip()) / 100.0
+            return val if val > 0.05 else None
+        if ":" in s:
+            w_s, h_s = s.split(":", 1)
+            w_v, h_v = float(w_s.strip()), float(h_s.strip())
+            if w_v > 0 and h_v > 0:
+                return h_v / w_v
+            return None
+        val = float(s)
+        return val if val > 0.05 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _prepare_grayscale_image(raw_bytes: bytes, box_w: int, box_h: int, fit_mode: str = "contain") -> Image.Image:
+    """Decode raw image bytes, composite alpha onto white, convert to 'L', and resize to fit."""
+    with Image.open(io.BytesIO(raw_bytes)) as src:
+        src.load()
+        if src.mode in ("RGBA", "LA") or (src.mode == "P" and "transparency" in src.info):
+            rgba = src.convert("RGBA")
+            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            gray = Image.alpha_composite(bg, rgba).convert("L")
+        else:
+            gray = src.convert("L")
+
+    sw, sh = gray.size
+    if sw <= 0 or sh <= 0 or box_w <= 0 or box_h <= 0:
+        return Image.new("L", (max(1, box_w), max(1, box_h)), 255)
+
+    mode = str(fit_mode or "contain").strip().lower()
+    if mode == "fill":
+        return gray.resize((box_w, box_h), _RESAMPLE_LANCZOS)
+
+    if mode == "cover":
+        scale = max(box_w / float(sw), box_h / float(sh))
+        nw = max(box_w, int(round(sw * scale)))
+        nh = max(box_h, int(round(sh * scale)))
+        resized = gray.resize((nw, nh), _RESAMPLE_LANCZOS)
+        left = max(0, (nw - box_w) // 2)
+        top = max(0, (nh - box_h) // 2)
+        return resized.crop((left, top, left + box_w, top + box_h))
+
+    # Default: contain (preserve aspect ratio without cropping)
+    scale = min(box_w / float(sw), box_h / float(sh))
+    nw = max(1, min(box_w, int(round(sw * scale))))
+    nh = max(1, min(box_h, int(round(sh * scale))))
+    return gray.resize((nw, nh), _RESAMPLE_LANCZOS)
 
 
 def _draw_styled_line(
@@ -244,6 +402,7 @@ class EinkDashboardRenderer:
         last_action: str,
         ha_sync_str: str,
         show_controls: bool = True,
+        images_map: Optional[Dict[str, bytes]] = None,
     ) -> List[HitBox]:
         """Render view_idx atomically to out_path and return list of touch hit-boxes."""
         img = Image.new("L", (self.width, self.height), 255)
@@ -304,105 +463,22 @@ class EinkDashboardRenderer:
         max_y = self._sy(888 if show_controls else 980)
         margin_c = self._sx(20)
         cards = flatten_view_cards(view)
-        pending_tiles: List[Dict[str, Any]] = []
-        pending_gauges: List[Dict[str, Any]] = []
-
-        def flush_tiles(is_final: bool = False) -> None:
-            nonlocal y
-            if not pending_tiles:
-                return
-            gap_y = self._sy(10)
-            tile_h = self._sy(84)
-            if is_final:
-                rows = (len(pending_tiles) + 1) // 2
-                avail = max_y - y - gap_y * max(0, rows - 1)
-                if rows > 0 and avail > tile_h * rows:
-                    tile_h = max(tile_h, min(self._sy(148), avail // rows))
-            gap_x = self._sx(18)
-            col_w = (self.width - 2 * margin_c - gap_x) // 2
-            for idx_t in range(0, len(pending_tiles), 2):
-                if y + tile_h > max_y:
-                    break
-                pair = pending_tiles[idx_t:idx_t + 2]
-                for col, card in enumerate(pair):
-                    x0 = margin_c + col * (col_w + gap_x)
-                    x1 = x0 + col_w
-                    self._draw_tile(draw, x0, y, x1, y + tile_h, card, states, hit_boxes)
-                y += tile_h + gap_y
-            pending_tiles.clear()
-
-        def flush_gauges() -> None:
-            nonlocal y
-            if not pending_gauges:
-                return
-            g_h = self._sy(104)
-            gap_x = self._sx(18)
-            col_w = (self.width - 2 * margin_c - gap_x) // 2
-            for idx_g in range(0, len(pending_gauges), 2):
-                if y + g_h > max_y:
-                    break
-                pair = pending_gauges[idx_g:idx_g + 2]
-                for col, card in enumerate(pair):
-                    x0 = margin_c + col * (col_w + gap_x)
-                    x1 = x0 + col_w
-                    self._draw_gauge(draw, x0, y, x1, y + g_h, card, states)
-                y += g_h + self._sy(10)
-            pending_gauges.clear()
-
-        def is_chart_card(c: Dict[str, Any]) -> bool:
-            ct = c.get("type", "")
-            return ct in ("history-graph", "statistics-graph", "custom:statistics-graph-chart-card") or (
-                ct == "sensor" and c.get("graph") == "line"
-            )
-
-        for c_idx, card in enumerate(cards):
-            ctype = card.get("type", "")
-            if ctype in ("tile", "button", "light", "entity"):
-                flush_gauges()
-                pending_tiles.append(card)
-                continue
-            if ctype == "gauge":
-                flush_tiles()
-                pending_gauges.append(card)
-                continue
-
-            flush_tiles()
-            flush_gauges()
-
-            if y >= max_y - self._sy(24):
-                break
-
-            rem_cards = cards[c_idx + 1:]
-            is_last_card = len(rem_cards) == 0
-
-            if ctype == "heading":
-                txt = card.get("heading") or ""
-                if txt:
-                    draw.text((margin_c, y), truncate_px(draw, txt, self.f_sec, self.width - 2 * margin_c), font=self.f_sec, fill=30)
-                    draw.line([(margin_c, y + self._sy(24)), (self.width - margin_c, y + self._sy(24))], fill=160, width=1)
-                    y += self._sy(30)
-            elif ctype in ("entities", "glance"):
-                y = self._draw_entities_card(
-                    draw, y, max_y, card, states, hit_boxes, is_last_card=is_last_card
-                )
-            elif is_chart_card(card):
-                rem_charts = sum(1 for rc in rem_cards if is_chart_card(rc))
-                y = self._draw_chart_card(
-                    draw,
-                    y,
-                    max_y,
-                    c_idx,
-                    card,
-                    states,
-                    history_map,
-                    chart_hours_overrides,
-                    hit_boxes,
-                    is_last_card=is_last_card,
-                    remaining_charts=rem_charts,
-                )
-
-        flush_tiles(is_final=True)
-        flush_gauges()
+        self._render_card_list(
+            img=img,
+            draw=draw,
+            cards=cards,
+            y=y,
+            max_y=max_y,
+            x0=margin_c,
+            x1=self.width - margin_c,
+            states=states,
+            history_map=history_map,
+            chart_hours_overrides=chart_hours_overrides,
+            hit_boxes=hit_boxes,
+            images_map=images_map or {},
+            leaf_counter=[0],
+            is_top_level=True,
+        )
 
         # 4. Status Toast
         toast_line_y = self._sy(892 if show_controls else 984)
@@ -439,6 +515,365 @@ class EinkDashboardRenderer:
 
         self._save_png(img, out_path)
         return hit_boxes
+
+    def _card_contains_flex_block(self, card: Dict[str, Any]) -> bool:
+        """Return True if card is (or contains) a flexible-height chart or picture block."""
+        if not isinstance(card, dict):
+            return False
+        if is_chart_card(card) or is_picture_card(card):
+            return True
+        if card.get("type", "") in CONTAINER_CARD_TYPES:
+            return any(self._card_contains_flex_block(c) for c in (card.get("cards") or []) if isinstance(c, dict))
+        return False
+
+    def _estimate_card_min_height(self, card: Dict[str, Any], width_px: int) -> int:
+        """Estimate minimum vertical space (including bottom gap) required by a card."""
+        if not isinstance(card, dict):
+            return 0
+        ctype = card.get("type", "")
+        if ctype == "heading":
+            return self._sy(30) if card.get("heading") else 0
+        if ctype == "entities":
+            items = card.get("entities") or []
+            if not items:
+                return 0
+            hdr_h = self._sy(32) if card.get("title") else self._sy(8)
+            return hdr_h + len(items) * self._sy(28) + self._sy(16) + self._sy(10)
+        if ctype == "glance":
+            items = card.get("entities") or []
+            if not items:
+                return 0
+            raw_cols = int(card.get("columns") or min(len(items), 5))
+            max_cols = max(1, width_px // self._sx(95))
+            cols = max(1, min(raw_cols, max_cols, len(items)))
+            rows = (len(items) + cols - 1) // cols
+            hdr_h = self._sy(30) if card.get("title") else 0
+            return hdr_h + rows * self._sy(54) + self._sy(10)
+        if ctype in ("tile", "button", "light", "entity"):
+            return self._sy(84) + self._sy(10)
+        if ctype == "gauge":
+            return self._sy(104) + self._sy(10)
+        if is_chart_card(card):
+            return self._sy(180) + self._sy(10)
+        if is_picture_card(card):
+            return self._sy(150) + self._sy(10)
+        if ctype == "horizontal-stack":
+            sub = [c for c in (card.get("cards") or []) if isinstance(c, dict)]
+            if not sub:
+                return 0
+            gap_x = self._sx(14)
+            col_w = max(self._sx(80), (width_px - gap_x * (len(sub) - 1)) // len(sub))
+            return max(self._estimate_card_min_height(c, col_w) for c in sub)
+        if ctype == "vertical-stack":
+            sub = [c for c in (card.get("cards") or []) if isinstance(c, dict)]
+            return sum(self._estimate_card_min_height(c, width_px) for c in sub)
+        if ctype == "grid":
+            sub = [c for c in (card.get("cards") or []) if isinstance(c, dict)]
+            if not sub:
+                return 0
+            cols = max(1, int(card.get("columns") or 2))
+            gap_x = self._sx(14)
+            col_w = max(self._sx(80), (width_px - gap_x * (cols - 1)) // cols)
+            total = 0
+            for idx_r in range(0, len(sub), cols):
+                row = sub[idx_r:idx_r + cols]
+                total += max(self._estimate_card_min_height(c, col_w) for c in row)
+            return total
+        return 0
+
+    def _estimate_remaining_nonblock_height(self, rem_cards: Sequence[Dict[str, Any]], width_px: int) -> int:
+        """Estimate vertical space needed by trailing non-flex cards so charts/pictures don't crowd them out."""
+        total = 0
+        pending_t = 0
+        pending_g = 0
+        two_col = width_px >= self._sx(420)
+
+        def flush_counts() -> None:
+            nonlocal total, pending_t, pending_g
+            if pending_t:
+                rows = (pending_t + 1) // 2 if two_col else pending_t
+                total += rows * (self._sy(84) + self._sy(10))
+                pending_t = 0
+            if pending_g:
+                rows = (pending_g + 1) // 2 if two_col else pending_g
+                total += rows * (self._sy(104) + self._sy(10))
+                pending_g = 0
+
+        for rc in rem_cards:
+            if not isinstance(rc, dict):
+                continue
+            ct = rc.get("type", "")
+            if ct in ("tile", "button", "light", "entity"):
+                if pending_g:
+                    flush_counts()
+                pending_t += 1
+                continue
+            if ct == "gauge":
+                if pending_t:
+                    flush_counts()
+                pending_g += 1
+                continue
+            flush_counts()
+            if not self._card_contains_flex_block(rc):
+                total += self._estimate_card_min_height(rc, width_px)
+        flush_counts()
+        return total
+
+    def _render_card_list(
+        self,
+        img: Image.Image,
+        draw: ImageDraw.ImageDraw,
+        cards: Sequence[Dict[str, Any]],
+        y: int,
+        max_y: int,
+        x0: int,
+        x1: int,
+        states: Dict[str, Dict[str, Any]],
+        history_map: Dict[str, List[Tuple[float, float]]],
+        chart_hours_overrides: Dict[str, int],
+        hit_boxes: List[HitBox],
+        images_map: Dict[str, bytes],
+        leaf_counter: List[int],
+        is_top_level: bool = True,
+    ) -> int:
+        """Render a sequence of Lovelace cards (including multi-column stacks/grids) within [x0, x1] x [y, max_y]."""
+        area_w = x1 - x0
+        tile_cols = 2 if area_w >= self._sx(420) else 1
+        pending_tiles: List[Dict[str, Any]] = []
+        pending_gauges: List[Dict[str, Any]] = []
+
+        def flush_tiles(is_final: bool = False) -> None:
+            nonlocal y
+            if not pending_tiles:
+                return
+            gap_y = self._sy(10)
+            tile_h = self._sy(84)
+            if is_final and is_top_level:
+                rows = (len(pending_tiles) + tile_cols - 1) // tile_cols
+                avail = max_y - y - gap_y * max(0, rows - 1)
+                if rows > 0 and avail > tile_h * rows:
+                    tile_h = max(tile_h, min(self._sy(148), avail // rows))
+            gap_x = self._sx(18) if tile_cols > 1 else 0
+            col_w = (area_w - gap_x * (tile_cols - 1)) // tile_cols
+            for idx_t in range(0, len(pending_tiles), tile_cols):
+                if y + tile_h > max_y:
+                    break
+                row_items = pending_tiles[idx_t:idx_t + tile_cols]
+                for col, c in enumerate(row_items):
+                    cx0 = x0 + col * (col_w + gap_x)
+                    cx1 = x1 if (tile_cols == 1 or col == tile_cols - 1) else cx0 + col_w
+                    self._draw_tile(draw, cx0, y, cx1, y + tile_h, c, states, hit_boxes)
+                y += tile_h + gap_y
+            pending_tiles.clear()
+
+        def flush_gauges() -> None:
+            nonlocal y
+            if not pending_gauges:
+                return
+            g_h = self._sy(104)
+            gap_x = self._sx(18) if tile_cols > 1 else 0
+            col_w = (area_w - gap_x * (tile_cols - 1)) // tile_cols
+            for idx_g in range(0, len(pending_gauges), tile_cols):
+                if y + g_h > max_y:
+                    break
+                row_items = pending_gauges[idx_g:idx_g + tile_cols]
+                for col, c in enumerate(row_items):
+                    cx0 = x0 + col * (col_w + gap_x)
+                    cx1 = x1 if (tile_cols == 1 or col == tile_cols - 1) else cx0 + col_w
+                    self._draw_gauge(draw, cx0, y, cx1, y + g_h, c, states)
+                y += g_h + self._sy(10)
+            pending_gauges.clear()
+
+        def render_row(row_cards: Sequence[Dict[str, Any]], row_max_y: int) -> int:
+            n_cols = len(row_cards)
+            if n_cols == 0:
+                return y
+            gap_x = self._sx(14) if n_cols > 1 else 0
+            col_w = (area_w - gap_x * (n_cols - 1)) // n_cols
+            end_y = y
+            for col_idx, sub_card in enumerate(row_cards):
+                cx0 = x0 + col_idx * (col_w + gap_x)
+                cx1 = x1 if col_idx == n_cols - 1 else cx0 + col_w
+                col_end = self._render_card_list(
+                    img=img,
+                    draw=draw,
+                    cards=[sub_card],
+                    y=y,
+                    max_y=row_max_y,
+                    x0=cx0,
+                    x1=cx1,
+                    states=states,
+                    history_map=history_map,
+                    chart_hours_overrides=chart_hours_overrides,
+                    hit_boxes=hit_boxes,
+                    images_map=images_map,
+                    leaf_counter=leaf_counter,
+                    is_top_level=False,
+                )
+                if col_end > end_y:
+                    end_y = col_end
+            return end_y
+
+        for c_idx, card in enumerate(cards):
+            if not isinstance(card, dict):
+                continue
+            ctype = card.get("type", "")
+            if ctype in ("tile", "button", "light", "entity"):
+                flush_gauges()
+                leaf_counter[0] += 1
+                pending_tiles.append(card)
+                continue
+            if ctype == "gauge":
+                flush_tiles()
+                leaf_counter[0] += 1
+                pending_gauges.append(card)
+                continue
+
+            flush_tiles()
+            flush_gauges()
+
+            if y >= max_y - self._sy(24):
+                # Still advance leaf_counter for skipped cards so chart keys stay deterministic
+                if ctype in CONTAINER_CARD_TYPES:
+                    leaf_counter[0] += len(iter_leaf_cards(card.get("cards") or []))
+                else:
+                    leaf_counter[0] += 1
+                break
+
+            rem_cards = cards[c_idx + 1:]
+            is_last_card = len(rem_cards) == 0
+
+            if ctype == "horizontal-stack":
+                sub_cards = [c for c in (card.get("cards") or []) if isinstance(c, dict)]
+                if sub_cards:
+                    rem_blocks = sum(1 for rc in rem_cards if self._card_contains_flex_block(rc))
+                    reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w)
+                    if is_last_card:
+                        row_max_y = max_y
+                    elif rem_blocks > 0:
+                        usable = max(self._sy(160), max_y - y - reserved_below - self._sy(10))
+                        row_max_y = min(max_y, y + max(self._sy(160), usable // (1 + rem_blocks)))
+                    else:
+                        row_max_y = min(max_y, max(y + self._sy(120), max_y - reserved_below - self._sy(10)))
+                    y = render_row(sub_cards, row_max_y)
+                continue
+
+            if ctype == "vertical-stack":
+                sub_cards = [c for c in (card.get("cards") or []) if isinstance(c, dict)]
+                if sub_cards:
+                    reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w)
+                    stack_max_y = max_y if is_last_card else min(max_y, max(y + self._sy(120), max_y - reserved_below))
+                    y = self._render_card_list(
+                        img=img,
+                        draw=draw,
+                        cards=sub_cards,
+                        y=y,
+                        max_y=stack_max_y,
+                        x0=x0,
+                        x1=x1,
+                        states=states,
+                        history_map=history_map,
+                        chart_hours_overrides=chart_hours_overrides,
+                        hit_boxes=hit_boxes,
+                        images_map=images_map,
+                        leaf_counter=leaf_counter,
+                        is_top_level=False,
+                    )
+                continue
+
+            if ctype == "grid":
+                sub_cards = [c for c in (card.get("cards") or []) if isinstance(c, dict)]
+                if sub_cards:
+                    cols = max(1, int(card.get("columns") or 2))
+                    rows_list = [sub_cards[i:i + cols] for i in range(0, len(sub_cards), cols)]
+                    reserved_after_grid = self._estimate_remaining_nonblock_height(rem_cards, area_w)
+                    rem_blocks_after_grid = sum(1 for rc in rem_cards if self._card_contains_flex_block(rc))
+                    for r_idx, row_cards in enumerate(rows_list):
+                        if y >= max_y - self._sy(24):
+                            break
+                        rem_rows = rows_list[r_idx + 1:]
+                        rem_blocks_in_grid = sum(
+                            1 for rr in rem_rows if any(self._card_contains_flex_block(c) for c in rr)
+                        )
+                        total_rem_blocks = rem_blocks_in_grid + rem_blocks_after_grid
+                        rem_nonblock_in_grid = sum(
+                            max(self._estimate_card_min_height(c, area_w // cols) for c in rr)
+                            for rr in rem_rows
+                            if not any(self._card_contains_flex_block(c) for c in rr)
+                        )
+                        total_reserved = reserved_after_grid + rem_nonblock_in_grid
+                        is_last_row = is_last_card and (r_idx == len(rows_list) - 1)
+                        if is_last_row:
+                            row_max_y = max_y
+                        elif total_rem_blocks > 0:
+                            usable = max(self._sy(140), max_y - y - total_reserved)
+                            row_max_y = min(max_y, y + max(self._sy(140), usable // (1 + total_rem_blocks)))
+                        else:
+                            row_max_y = min(max_y, max(y + self._sy(100), max_y - total_reserved))
+                        y = render_row(row_cards, row_max_y)
+                continue
+
+            leaf_idx = leaf_counter[0]
+            leaf_counter[0] += 1
+
+            if ctype == "heading":
+                txt = card.get("heading") or ""
+                if txt:
+                    draw.text((x0, y), truncate_px(draw, txt, self.f_sec, area_w), font=self.f_sec, fill=30)
+                    draw.line([(x0, y + self._sy(24)), (x1, y + self._sy(24))], fill=160, width=1)
+                    y += self._sy(30)
+            elif ctype == "glance":
+                y = self._draw_glance_card(
+                    draw, y, max_y, card, states, hit_boxes, x0=x0, x1=x1
+                )
+            elif ctype == "entities":
+                y = self._draw_entities_card(
+                    draw, y, max_y, card, states, hit_boxes,
+                    is_last_card=(is_last_card and is_top_level),
+                    x0=x0, x1=x1,
+                )
+            elif is_chart_card(card):
+                rem_blocks = sum(1 for rc in rem_cards if self._card_contains_flex_block(rc))
+                reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w)
+                y = self._draw_chart_card(
+                    draw,
+                    y,
+                    max_y,
+                    leaf_idx,
+                    card,
+                    states,
+                    history_map,
+                    chart_hours_overrides,
+                    hit_boxes,
+                    is_last_card=is_last_card,
+                    remaining_charts=rem_blocks,
+                    x0=x0,
+                    x1=x1,
+                    reserved_below=reserved_below,
+                )
+            elif is_picture_card(card):
+                rem_blocks = sum(1 for rc in rem_cards if self._card_contains_flex_block(rc))
+                reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w)
+                y = self._draw_picture_card(
+                    img,
+                    draw,
+                    y,
+                    max_y,
+                    card,
+                    states,
+                    images_map,
+                    hit_boxes,
+                    is_last_card=is_last_card,
+                    remaining_blocks=rem_blocks,
+                    x0=x0,
+                    x1=x1,
+                    reserved_below=reserved_below,
+                )
+
+        flush_tiles(is_final=True)
+        flush_gauges()
+        return y
+
     def render_gestures_screen(
         self,
         out_path: str,
@@ -745,6 +1180,93 @@ class EinkDashboardRenderer:
         mw = draw.textlength(max_s, font=self.f_small)
         draw.text((bx1 - mw, y0 + self._sy(84)), max_s, font=self.f_small, fill=80)
 
+    def _draw_glance_card(
+        self,
+        draw: ImageDraw.ImageDraw,
+        y: int,
+        max_y: int,
+        card: Dict[str, Any],
+        states: Dict[str, Dict[str, Any]],
+        hit_boxes: List[HitBox],
+        x0: Optional[int] = None,
+        x1: Optional[int] = None,
+    ) -> int:
+        """Draw a compact multi-column horizontal Glance card."""
+        items = card.get("entities") or []
+        if not items:
+            return y
+        x0 = self._sx(20) if x0 is None else x0
+        x1 = self.width - self._sx(20) if x1 is None else x1
+        card_w = x1 - x0
+        bw2 = self._s(2)
+
+        raw_cols = int(card.get("columns") or min(len(items), 5))
+        max_cols = max(1, card_w // self._sx(95))
+        cols = max(1, min(raw_cols, max_cols, len(items)))
+        hdr_h = self._sy(30) if card.get("title") else 0
+        cell_h = self._sy(54)
+        total_rows = (len(items) + cols - 1) // cols
+        avail_rows = max(1, (max_y - y - hdr_h - self._sy(8)) // cell_h)
+        rows = min(total_rows, avail_rows)
+        if y + hdr_h + cell_h > max_y:
+            return y
+        h = hdr_h + rows * cell_h
+        draw.rectangle([x0, y, x1, y + h], fill=255, outline=0, width=bw2)
+
+        if hdr_h > 0:
+            draw.rectangle([x0, y, x1, y + hdr_h], fill=236, outline=0, width=bw2)
+            draw.text(
+                (x0 + self._sx(12), y + self._sy(5)),
+                truncate_px(draw, card["title"], self.f_sec, card_w - self._sx(24)),
+                font=self.f_sec,
+                fill=0,
+            )
+
+        show_name = card.get("show_name", True) is not False
+        show_state = card.get("show_state", True) is not False
+        shown = items[: rows * cols]
+        for r_idx in range(rows):
+            ry0 = y + hdr_h + r_idx * cell_h
+            ry1 = ry0 + cell_h
+            if r_idx > 0:
+                draw.line([(x0 + bw2, ry0), (x1 - bw2, ry0)], fill=210, width=1)
+            row_slice = shown[r_idx * cols:(r_idx + 1) * cols]
+            row_cols = cols if rows > 1 else len(row_slice)
+            cell_w = card_w / float(max(1, row_cols))
+            for c_idx, item in enumerate(row_slice):
+                cx0 = int(round(x0 + c_idx * cell_w))
+                cx1 = x1 if c_idx == row_cols - 1 else int(round(x0 + (c_idx + 1) * cell_w))
+                if c_idx > 0:
+                    draw.line([(cx0, ry0 + self._sy(6)), (cx0, ry1 - self._sy(6))], fill=210, width=1)
+                eid = item if isinstance(item, str) else item.get("entity", "")
+                custom_name = None if isinstance(item, str) else item.get("name")
+                st = states.get(eid)
+                name = custom_name or ((st or {}).get("attributes") or {}).get("friendly_name") or eid
+                val_txt = format_state(eid, st, lang=self.lang)
+                inner_w = max(self._sx(24), (cx1 - cx0) - self._sx(10))
+
+                if show_name and show_state:
+                    n_fit = truncate_px(draw, name, self.f_small, inner_w)
+                    nw = draw.textlength(n_fit, font=self.f_small)
+                    draw.text((cx0 + (cx1 - cx0 - nw) / 2, ry0 + self._sy(7)), n_fit, font=self.f_small, fill=70)
+                    v_fit = truncate_px(draw, val_txt, self.f_row_val, inner_w)
+                    vw = draw.textlength(v_fit, font=self.f_row_val)
+                    draw.text((cx0 + (cx1 - cx0 - vw) / 2, ry0 + self._sy(27)), v_fit, font=self.f_row_val, fill=0)
+                elif show_state:
+                    v_fit = truncate_px(draw, val_txt, self.f_row_val, inner_w)
+                    vw = draw.textlength(v_fit, font=self.f_row_val)
+                    draw.text((cx0 + (cx1 - cx0 - vw) / 2, ry0 + self._sy(17)), v_fit, font=self.f_row_val, fill=0)
+                elif show_name:
+                    n_fit = truncate_px(draw, name, self.f_row, inner_w)
+                    nw = draw.textlength(n_fit, font=self.f_row)
+                    draw.text((cx0 + (cx1 - cx0 - nw) / 2, ry0 + self._sy(17)), n_fit, font=self.f_row, fill=20)
+
+                domain = eid.split(".", 1)[0] if "." in eid else ""
+                if domain in TOGGLE_DOMAINS and eid:
+                    hit_boxes.append(("entity_toggle", (cx0, ry0, cx1, ry1), eid))
+
+        return y + h + self._sy(10)
+
     def _draw_entities_card(
         self,
         draw: ImageDraw.ImageDraw,
@@ -754,6 +1276,8 @@ class EinkDashboardRenderer:
         states: Dict[str, Dict[str, Any]],
         hit_boxes: List[HitBox],
         is_last_card: bool = False,
+        x0: Optional[int] = None,
+        x1: Optional[int] = None,
     ) -> int:
         """Draw a compact bordered Entities list card."""
         items = card.get("entities") or []
@@ -767,14 +1291,16 @@ class EinkDashboardRenderer:
             expanded = (max_y - y - hdr_h - self._sy(14)) // len(shown)
             row_h = max(row_h, min(self._sy(44), expanded))
         h = hdr_h + len(shown) * row_h + self._sy(8)
-        x0, x1 = self._sx(20), self.width - self._sx(20)
+        x0 = self._sx(20) if x0 is None else x0
+        x1 = self.width - self._sx(20) if x1 is None else x1
+        card_w = x1 - x0
         bw2 = self._s(2)
 
         draw.rectangle([x0, y, x1, y + h], fill=255, outline=0, width=bw2)
         cy = y + self._sy(6)
         if card.get("title"):
             draw.rectangle([x0, y, x1, y + self._sy(32)], fill=236, outline=0, width=bw2)
-            draw.text((x0 + self._sx(12), y + self._sy(6)), truncate_px(draw, card["title"], self.f_sec, x1 - x0 - self._sx(24)), font=self.f_sec, fill=0)
+            draw.text((x0 + self._sx(12), y + self._sy(6)), truncate_px(draw, card["title"], self.f_sec, card_w - self._sx(24)), font=self.f_sec, fill=0)
             cy = y + self._sy(36)
 
         for idx, item in enumerate(shown):
@@ -784,10 +1310,13 @@ class EinkDashboardRenderer:
             name = custom_name or ((st or {}).get("attributes") or {}).get("friendly_name") or eid
             val_txt = format_state(eid, st, lang=self.lang)
 
-            vw = draw.textlength(val_txt, font=self.f_row_val)
+            max_val_w = max(self._sx(40), int(card_w * 0.68))
+            val_fit = truncate_px(draw, val_txt, self.f_row_val, max_val_w)
+            vw = draw.textlength(val_fit, font=self.f_row_val)
+            name_max_w = max(self._sx(24), card_w - vw - self._sx(30))
             text_y = cy + max(self._sy(4), (row_h - self._sy(20)) // 2)
-            draw.text((x0 + self._sx(12), text_y), truncate_px(draw, name, self.f_row, (x1 - x0) - vw - self._sx(40)), font=self.f_row, fill=40)
-            draw.text((x1 - self._sx(12) - vw, text_y), val_txt, font=self.f_row_val, fill=0)
+            draw.text((x0 + self._sx(10), text_y), truncate_px(draw, name, self.f_row, name_max_w), font=self.f_row, fill=40)
+            draw.text((x1 - self._sx(10) - vw, text_y), val_fit, font=self.f_row_val, fill=0)
             if idx < len(shown) - 1:
                 draw.line([(x0 + self._sx(10), cy + row_h - 1), (x1 - self._sx(10), cy + row_h - 1)], fill=220, width=1)
             domain = eid.split(".", 1)[0] if "." in eid else ""
@@ -810,18 +1339,26 @@ class EinkDashboardRenderer:
         hit_boxes: List[HitBox],
         is_last_card: bool = False,
         remaining_charts: int = 0,
+        x0: Optional[int] = None,
+        x1: Optional[int] = None,
+        reserved_below: int = 0,
     ) -> int:
         """Draw a native multi-series monochrome E-Ink line chart."""
         avail_h = max_y - y - self._sy(4)
         if avail_h < self._sy(170):
             return y
+        usable_h = avail_h - reserved_below if (not is_last_card and reserved_below > 0) else avail_h
+        if usable_h < self._sy(170):
+            usable_h = avail_h
         if is_last_card:
             card_h = avail_h
         elif remaining_charts > 0:
-            card_h = max(self._sy(180), min(self._sy(420), avail_h // (1 + remaining_charts)))
+            card_h = max(self._sy(180), min(self._sy(420), usable_h // (1 + remaining_charts)))
         else:
-            card_h = min(self._sy(380), avail_h)
-        x0, x1 = self._sx(20), self.width - self._sx(20)
+            card_h = min(self._sy(380), usable_h)
+        card_h = min(card_h, avail_h)
+        x0 = self._sx(20) if x0 is None else x0
+        x1 = self.width - self._sx(20) if x1 is None else x1
         y1 = y + card_h
         bw2 = self._s(2)
 
@@ -956,6 +1493,136 @@ class EinkDashboardRenderer:
                 font=self.f_small,
                 fill=10,
             )
+
+        return y1 + self._sy(10)
+
+    def _draw_picture_card(
+        self,
+        img: Image.Image,
+        draw: ImageDraw.ImageDraw,
+        y: int,
+        max_y: int,
+        card: Dict[str, Any],
+        states: Dict[str, Dict[str, Any]],
+        images_map: Dict[str, bytes],
+        hit_boxes: List[HitBox],
+        is_last_card: bool = False,
+        remaining_blocks: int = 0,
+        x0: Optional[int] = None,
+        x1: Optional[int] = None,
+        reserved_below: int = 0,
+    ) -> int:
+        """Draw a Lovelace picture or picture-entity card in crisp E-Ink grayscale."""
+        avail_h = max_y - y - self._sy(4)
+        if avail_h < self._sy(120):
+            return y
+        usable_h = avail_h - reserved_below if (not is_last_card and reserved_below > 0) else avail_h
+        if usable_h < self._sy(120):
+            usable_h = avail_h
+
+        x0 = self._sx(20) if x0 is None else x0
+        x1 = self.width - self._sx(20) if x1 is None else x1
+        card_w = x1 - x0
+        bw2 = self._s(2)
+        ctype = card.get("type", "")
+
+        ratio = _parse_aspect_ratio(card.get("aspect_ratio"))
+        if is_last_card:
+            card_h = avail_h
+        elif ratio is not None:
+            desired_h = int(round(card_w * ratio))
+            card_h = max(self._sy(120), min(usable_h, desired_h))
+        elif remaining_blocks > 0:
+            card_h = max(self._sy(140), min(self._sy(460), usable_h // (1 + remaining_blocks)))
+        else:
+            card_h = min(self._sy(400), usable_h)
+        card_h = min(card_h, avail_h)
+
+        y1 = y + card_h
+        draw.rectangle([x0, y, x1, y1], fill=255, outline=0, width=bw2)
+
+        hdr_h = 0
+        footer_h = 0
+        eid = str(card.get("entity") or "").strip() if ctype == "picture-entity" else ""
+        st = states.get(eid) if eid else None
+
+        if ctype == "picture":
+            title = card.get("title") or card.get("name")
+            if isinstance(title, str) and title.strip():
+                hdr_h = self._sy(32)
+                draw.rectangle([x0, y, x1, y + hdr_h], fill=236, outline=0, width=bw2)
+                draw.text(
+                    (x0 + self._sx(12), y + self._sy(6)),
+                    truncate_px(draw, title.strip(), self.f_sec, card_w - self._sx(24)),
+                    font=self.f_sec,
+                    fill=0,
+                )
+        elif ctype == "picture-entity":
+            show_name = card.get("show_name", True) is not False
+            show_state = card.get("show_state", True) is not False
+            if show_name or show_state:
+                footer_h = self._sy(32)
+
+        ix0 = x0 + bw2
+        iy0 = y + hdr_h + (0 if hdr_h else bw2)
+        ix1 = x1 - bw2
+        iy1 = y1 - footer_h - bw2
+        box_w = max(1, ix1 - ix0)
+        box_h = max(1, iy1 - iy0)
+
+        url = resolve_card_image_url(card, states)
+        raw_bytes = images_map.get(url) if url else None
+        pasted = False
+        if raw_bytes:
+            try:
+                fit_mode = str(card.get("fit_mode") or "contain")
+                pic = _prepare_grayscale_image(raw_bytes, box_w, box_h, fit_mode=fit_mode)
+                pw, ph = pic.size
+                px = ix0 + (box_w - pw) // 2
+                py = iy0 + (box_h - ph) // 2
+                img.paste(pic, (px, py))
+                pasted = True
+            except Exception:
+                pasted = False
+
+        if not pasted:
+            msg = i18n.t(self.lang, "picture_unavailable")
+            mw = draw.textlength(msg, font=self.f_row)
+            draw.text(
+                (ix0 + (box_w - mw) / 2, iy0 + (box_h - self._sy(20)) / 2),
+                msg,
+                font=self.f_row,
+                fill=90,
+            )
+
+        if footer_h > 0:
+            fy0 = y1 - footer_h
+            draw.rectangle([x0, fy0, x1, y1], fill=242, outline=0, width=bw2)
+            show_name = card.get("show_name", True) is not False
+            show_state = card.get("show_state", True) is not False
+            val_txt = format_state(eid, st, lang=self.lang) if (show_state and eid) else ""
+            vw = draw.textlength(val_txt, font=self.f_row_val) if val_txt else 0.0
+            if val_txt:
+                draw.text((x1 - self._sx(12) - vw, fy0 + self._sy(6)), val_txt, font=self.f_row_val, fill=0)
+            if show_name:
+                friendly = (
+                    card.get("name")
+                    or ((st or {}).get("attributes") or {}).get("friendly_name")
+                    or eid
+                )
+                name_max = card_w - self._sx(24) - (vw + self._sx(16) if val_txt else 0)
+                if friendly and name_max > self._sx(20):
+                    draw.text(
+                        (x0 + self._sx(12), fy0 + self._sy(6)),
+                        truncate_px(draw, friendly, self.f_sec, name_max),
+                        font=self.f_sec,
+                        fill=0,
+                    )
+
+        if ctype == "picture-entity" and eid:
+            domain = eid.split(".", 1)[0] if "." in eid else ""
+            if domain in TOGGLE_DOMAINS:
+                hit_boxes.append(("entity_toggle", (x0, y, x1, y1), eid))
 
         return y1 + self._sy(10)
 

@@ -23,6 +23,7 @@ import common
 
 LOVELACE_CACHE = "/tmp/ha_dashboard_lovelace.json"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
 logger = logging.getLogger("ha_dashboard.client")
 
@@ -384,3 +385,75 @@ def fire_event(
     resp = _SESSION.post(url, headers=_auth_headers(token), json=event_data, timeout=timeout)
     resp.raise_for_status()
     return int(resp.status_code)
+
+
+def resolve_image_url(base_url: str, raw_url: str) -> Tuple[str, bool]:
+    """Resolve a card image URL/path against HA base_url.
+
+    Returns (resolved_url, is_ha_origin). Only HA-origin URLs should receive
+    the Home Assistant Bearer token.
+    """
+    raw = str(raw_url or "").strip()
+    if not raw:
+        return "", False
+
+    base = str(base_url or "").strip().rstrip("/")
+    parsed_raw = urllib.parse.urlparse(raw)
+    if parsed_raw.scheme in ("http", "https"):
+        if not parsed_raw.netloc:
+            return "", False
+        is_ha = False
+        if base:
+            parsed_base = urllib.parse.urlparse(base)
+            is_ha = (
+                parsed_raw.scheme.lower() == parsed_base.scheme.lower()
+                and parsed_raw.netloc.lower() == parsed_base.netloc.lower()
+            )
+        return raw, is_ha
+
+    if raw.startswith("/") and base:
+        return f"{base}{raw}", True
+
+    return "", False
+
+
+def fetch_image(
+    base_url: str,
+    token: str,
+    image_url: str,
+    timeout: float = 6.0,
+    max_bytes: int = IMAGE_MAX_BYTES,
+) -> bytes:
+    """Fetch raw image bytes from Home Assistant or an external HTTP(S) URL."""
+    url, is_ha = resolve_image_url(base_url, image_url)
+    if not url:
+        raise ValueError(f"Unsupported or empty image URL: {image_url!r}")
+
+    headers: Dict[str, str] = {}
+    if is_ha and token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    resp = _SESSION.get(url, headers=headers, timeout=timeout, stream=True)
+    try:
+        resp.raise_for_status()
+        cl_raw = resp.headers.get("Content-Length")
+        if cl_raw is not None:
+            try:
+                if int(cl_raw) > max_bytes:
+                    raise ValueError(f"Image exceeds max size ({cl_raw} > {max_bytes} bytes)")
+            except ValueError as exc:
+                if "exceeds max size" in str(exc):
+                    raise
+
+        buf = bytearray()
+        for chunk in resp.iter_content(chunk_size=16384):
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise ValueError(f"Image exceeds max size ({max_bytes} bytes)")
+        if not buf:
+            raise ValueError("Empty image response")
+        return bytes(buf)
+    finally:
+        resp.close()

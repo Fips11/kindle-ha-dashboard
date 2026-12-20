@@ -562,6 +562,8 @@ def find_fbink(override: str = "") -> str:
         candidates.append(override)
     candidates.extend(
         [
+            "/var/run/eink-sdk/usr/bin/fbink",
+            "/mnt/us/.eink-sdk/usr/bin/fbink",
             "/mnt/us/usbnet/bin/fbink",
             "/usr/bin/fbink",
             "/mnt/us/bin/fbink",
@@ -575,7 +577,17 @@ def find_fbink(override: str = "") -> str:
     seen = set()
     existing = []
     for cand in candidates:
-        if cand and cand not in seen and os.path.isfile(cand) and os.access(cand, os.X_OK):
+        if not cand or cand in seen or not os.path.isfile(cand):
+            continue
+        is_exec = os.access(cand, os.X_OK)
+        if not is_exec:
+            # Kindle FUSE/vfat userstore can report access(X_OK)=False even when
+            # mode has execute bits (0o100777) and the binary executes normally.
+            try:
+                is_exec = bool(os.stat(cand).st_mode & 0o111)
+            except OSError:
+                is_exec = False
+        if is_exec:
             seen.add(cand)
             existing.append(cand)
 
@@ -594,7 +606,29 @@ def find_fbink(override: str = "") -> str:
         except Exception:
             continue
 
-    return existing[0] if existing else "/mnt/us/usbnet/bin/fbink"
+    if not existing:
+        diag = []
+        for cand in candidates:
+            if not cand:
+                continue
+            try:
+                st_mode = oct(os.stat(cand).st_mode) if os.path.exists(cand) else "missing"
+            except OSError as exc:
+                st_mode = f"err:{exc.errno}"
+            diag.append(
+                f"{cand}(exists={os.path.exists(cand)},file={os.path.isfile(cand)},"
+                f"link={os.path.islink(cand)},x={os.access(cand, os.X_OK)},mode={st_mode})"
+            )
+        logging.getLogger("ha_dashboard.common").warning(
+            "No executable fbink found (uid=%s, py=%s, PATH=%s); checked: %s",
+            os.getuid() if hasattr(os, "getuid") else "?",
+            sys.executable,
+            os.environ.get("PATH", ""),
+            "; ".join(diag),
+        )
+        return "/mnt/us/usbnet/bin/fbink"
+
+    return existing[0]
 
 
 def find_font_pair() -> Tuple[str, str]:
