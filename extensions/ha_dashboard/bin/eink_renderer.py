@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import math
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -14,6 +15,8 @@ import common
 import gesture_engine
 import i18n
 
+logger = logging.getLogger("ha_dashboard.renderer")
+
 WIDTH = 758
 HEIGHT = 1024
 
@@ -21,6 +24,8 @@ ACTIVE_STATES = {"on", "heat", "heat_cool", "heating", "playing", "home", "open"
 TOGGLE_DOMAINS = {"light", "switch", "fan", "input_boolean", "scene", "script", "automation", "climate"}
 PICTURE_CARD_TYPES = {"picture", "picture-entity"}
 CONTAINER_CARD_TYPES = {"horizontal-stack", "vertical-stack", "grid"}
+MAX_IMAGE_PIXELS = 16_000_000
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 _RESAMPLE_LANCZOS = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
 
 HitBox = Tuple[str, Tuple[int, int, int, int], Any]
@@ -266,39 +271,71 @@ def _parse_aspect_ratio(raw: Any) -> Optional[float]:
         return None
 
 
-def _prepare_grayscale_image(raw_bytes: bytes, box_w: int, box_h: int, fit_mode: str = "contain") -> Image.Image:
-    """Decode raw image bytes, composite alpha onto white, convert to 'L', and resize to fit."""
+def _prepare_grayscale_image(
+    raw_bytes: bytes,
+    box_w: int,
+    box_h: int,
+    fit_mode: str = "contain",
+    max_pixels: int = MAX_IMAGE_PIXELS,
+) -> Image.Image:
+    """Decode raw image bytes safely within pixel bounds, composite alpha onto white, convert to 'L', and resize."""
     with Image.open(io.BytesIO(raw_bytes)) as src:
+        sw, sh = src.size
+        if sw <= 0 or sh <= 0:
+            raise ValueError(f"Invalid image dimensions: {sw}x{sh}")
+        if max_pixels > 0 and (sw * sh) > max_pixels:
+            raise ValueError(f"Image exceeds max pixel limit ({sw}x{sh} = {sw * sh} > {max_pixels})")
+
+        if src.format == "JPEG" and box_w > 0 and box_h > 0:
+            try:
+                src.draft("L", (max(1, box_w * 2), max(1, box_h * 2)))
+            except Exception:
+                pass
+
         src.load()
         if src.mode in ("RGBA", "LA") or (src.mode == "P" and "transparency" in src.info):
-            rgba = src.convert("RGBA")
-            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-            gray = Image.alpha_composite(bg, rgba).convert("L")
+            la = src.convert("LA")
+            try:
+                gray = Image.new("L", la.size, 255)
+                l_band, a_band = la.split()
+                try:
+                    gray.paste(l_band, mask=a_band)
+                finally:
+                    l_band.close()
+                    a_band.close()
+            finally:
+                la.close()
         else:
             gray = src.convert("L")
 
-    sw, sh = gray.size
-    if sw <= 0 or sh <= 0 or box_w <= 0 or box_h <= 0:
-        return Image.new("L", (max(1, box_w), max(1, box_h)), 255)
+    try:
+        sw, sh = gray.size
+        if sw <= 0 or sh <= 0 or box_w <= 0 or box_h <= 0:
+            return Image.new("L", (max(1, box_w), max(1, box_h)), 255)
 
-    mode = str(fit_mode or "contain").strip().lower()
-    if mode == "fill":
-        return gray.resize((box_w, box_h), _RESAMPLE_LANCZOS)
+        mode = str(fit_mode or "contain").strip().lower()
+        if mode == "fill":
+            return gray.resize((box_w, box_h), _RESAMPLE_LANCZOS)
 
-    if mode == "cover":
-        scale = max(box_w / float(sw), box_h / float(sh))
-        nw = max(box_w, int(round(sw * scale)))
-        nh = max(box_h, int(round(sh * scale)))
-        resized = gray.resize((nw, nh), _RESAMPLE_LANCZOS)
-        left = max(0, (nw - box_w) // 2)
-        top = max(0, (nh - box_h) // 2)
-        return resized.crop((left, top, left + box_w, top + box_h))
+        if mode == "cover":
+            scale = max(box_w / float(sw), box_h / float(sh))
+            nw = max(box_w, int(round(sw * scale)))
+            nh = max(box_h, int(round(sh * scale)))
+            resized = gray.resize((nw, nh), _RESAMPLE_LANCZOS)
+            try:
+                left = max(0, (nw - box_w) // 2)
+                top = max(0, (nh - box_h) // 2)
+                return resized.crop((left, top, left + box_w, top + box_h))
+            finally:
+                resized.close()
 
-    # Default: contain (preserve aspect ratio without cropping)
-    scale = min(box_w / float(sw), box_h / float(sh))
-    nw = max(1, min(box_w, int(round(sw * scale))))
-    nh = max(1, min(box_h, int(round(sh * scale))))
-    return gray.resize((nw, nh), _RESAMPLE_LANCZOS)
+        # Default: contain (preserve aspect ratio without cropping)
+        scale = min(box_w / float(sw), box_h / float(sh))
+        nw = max(1, min(box_w, int(round(sw * scale))))
+        nh = max(1, min(box_h, int(round(sh * scale))))
+        return gray.resize((nw, nh), _RESAMPLE_LANCZOS)
+    finally:
+        gray.close()
 
 
 def _draw_styled_line(
@@ -1576,13 +1613,14 @@ class EinkDashboardRenderer:
         if raw_bytes:
             try:
                 fit_mode = str(card.get("fit_mode") or "contain")
-                pic = _prepare_grayscale_image(raw_bytes, box_w, box_h, fit_mode=fit_mode)
-                pw, ph = pic.size
-                px = ix0 + (box_w - pw) // 2
-                py = iy0 + (box_h - ph) // 2
-                img.paste(pic, (px, py))
+                with _prepare_grayscale_image(raw_bytes, box_w, box_h, fit_mode=fit_mode) as pic:
+                    pw, ph = pic.size
+                    px = ix0 + (box_w - pw) // 2
+                    py = iy0 + (box_h - ph) // 2
+                    img.paste(pic, (px, py))
                 pasted = True
-            except Exception:
+            except Exception as exc:
+                logger.warning("Picture decode/render failed (%s): %s", url, exc)
                 pasted = False
 
         if not pasted:

@@ -776,6 +776,32 @@ class TestEinkRenderer(unittest.TestCase):
             toggled = [payload for kind, _rect, payload in hits if kind == "entity_toggle"]
             self.assertEqual(toggled, ["light.porch"])
 
+    def test_prepare_grayscale_image_defensive_limits_and_alpha(self) -> None:
+        # 1. Pixel-count guard rejects oversized images before pixel decode
+        buf_big = io.BytesIO()
+        Image.new("RGB", (200, 150), (10, 20, 30)).save(buf_big, format="PNG")
+        with self.assertRaises(ValueError):
+            eink_renderer._prepare_grayscale_image(buf_big.getvalue(), 100, 100, max_pixels=10_000)
+
+        # 2. Alpha compositing onto white via LA produces expected mid-gray (50% black on white ~= 127)
+        buf_rgba = io.BytesIO()
+        Image.new("RGBA", (80, 60), (0, 0, 0, 128)).save(buf_rgba, format="PNG")
+        with eink_renderer._prepare_grayscale_image(buf_rgba.getvalue(), 40, 30, fit_mode="contain") as pic:
+            self.assertEqual(pic.mode, "L")
+            self.assertEqual(pic.size, (40, 30))
+            val = pic.getpixel((20, 15))
+            self.assertTrue(120 <= val <= 135, f"expected ~127, got {val}")
+
+        # 3. JPEG draft() path and cover/fill modes produce bounded 'L' output
+        buf_jpg = io.BytesIO()
+        Image.new("RGB", (640, 480), (60, 60, 60)).save(buf_jpg, format="JPEG")
+        with eink_renderer._prepare_grayscale_image(buf_jpg.getvalue(), 120, 100, fit_mode="cover") as pic:
+            self.assertEqual(pic.mode, "L")
+            self.assertEqual(pic.size, (120, 100))
+        with eink_renderer._prepare_grayscale_image(buf_jpg.getvalue(), 120, 100, fit_mode="fill") as pic:
+            self.assertEqual(pic.mode, "L")
+            self.assertEqual(pic.size, (120, 100))
+
     def test_horizontal_stack_grid_and_glance_layout(self) -> None:
         now = time.time()
         renderer = eink_renderer.EinkDashboardRenderer()
