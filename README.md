@@ -140,7 +140,7 @@ You can switch dashboards anytime using the **Dashboard** select entity in HA (i
 
 3. Every view tab (`+`) becomes a swipeable page and top tab on the Kindle.
 
-4. Supported cards: `tile`, `button`, `light`, `entity`, `gauge`, `entities`, `glance`, `heading`, `history-graph`, `statistics-graph`, and `sensor` (`graph: line`). Around **4–8 tiles** or **1–2 graphs** per view usually fits without scrolling.
+4. Supported cards: `tile`, `button`, `light`, `entity`, `gauge`, `entities`, `glance`, `heading`, `history-graph`, `statistics-graph`, `sensor` (`graph: line`), `picture`, `picture-entity`, `horizontal-stack`, `vertical-stack`, and `grid`. Around **4–8 tiles** or **1–2 graphs/pictures** per view usually fits without scrolling.
 
 5. Pick the dashboard in HA (or tap **Refresh** on the Kindle).
 

@@ -59,6 +59,8 @@ SW_VERSION = "1.13.0"
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
+IMAGE_CACHE_TTL = 60.0
+IMAGE_CACHE_MAX_ENTRIES = 12
 STATUS_CACHE_TTL_SEC = 10.0
 NET_REFRESH_INTERVAL_SEC = 30.0
 
@@ -261,6 +263,7 @@ class TouchDashboardApp:
         self.view_idx = 0
         self.states: Dict[str, Dict[str, Any]] = {}
         self.history_cache: Dict[Tuple[int, int, Tuple[str, ...]], Tuple[float, Dict[str, List[Tuple[float, float]]]]] = {}
+        self.image_cache: Dict[str, Tuple[float, bytes]] = {}
         self.chart_hours: Dict[str, int] = {}
         self.hit_boxes: List[eink_renderer.HitBox] = []
         self.last_action = i18n.t(self.ui_lang, "ready")
@@ -376,6 +379,18 @@ class TouchDashboardApp:
             for k, _ in ordered[:excess]:
                 del self.history_cache[k]
 
+    def _prune_image_cache(self, now: float) -> None:
+        """Evict expired entries and enforce bounded RAM cache size for picture cards."""
+        expired = [k for k, (ts, _) in self.image_cache.items() if (now - ts) >= IMAGE_CACHE_TTL]
+        for k in expired:
+            del self.image_cache[k]
+
+        if len(self.image_cache) > IMAGE_CACHE_MAX_ENTRIES:
+            ordered = sorted(self.image_cache.items(), key=lambda item: item[1][0])
+            excess = len(self.image_cache) - IMAGE_CACHE_MAX_ENTRIES
+            for k, _ in ordered[:excess]:
+                del self.image_cache[k]
+
     def load_data(
         self,
         force_config: bool = False,
@@ -426,6 +441,7 @@ class TouchDashboardApp:
                         self._ha_token_status[active_host] = "present"
 
         self.load_view_history(force=force_history)
+        self.load_view_images(force=force_history)
 
     def load_view_history(self, force: bool = False) -> Dict[str, List[Tuple[float, float]]]:
         """Fetch or reuse TTL-cached history for all chart cards in the active view."""
@@ -464,6 +480,37 @@ class TouchDashboardApp:
                 if cached:
                     merged.update(cached[1])
         return merged
+
+    def load_view_images(self, force: bool = False) -> Dict[str, bytes]:
+        """Fetch or reuse TTL-cached images for picture / picture-entity cards in active view."""
+        if not self.views:
+            return {}
+        view = self.views[self.view_idx]
+        urls = eink_renderer.collect_view_picture_urls(view, self.states)
+        if not urls:
+            return {}
+
+        images: Dict[str, bytes] = {}
+        now = time.time()
+        self._prune_image_cache(now)
+        base_url = self.cfg.get("HA_URL", "")
+        token = self.cfg.get("HA_TOKEN", "")
+
+        for url in urls:
+            cached = self.image_cache.get(url)
+            if not force and cached and (now - cached[0]) < IMAGE_CACHE_TTL:
+                images[url] = cached[1]
+                continue
+            try:
+                raw = ha_client.fetch_image(base_url, token, url)
+                self.image_cache[url] = (now, raw)
+                self._prune_image_cache(now)
+                images[url] = raw
+            except Exception as exc:
+                self.logger.warning("Image fetch failed (%s): %s", url, exc)
+                if cached:
+                    images[url] = cached[1]
+        return images
 
     def _normalize_ui_lang(self, lang: str) -> str:
         return i18n.normalize_lang(lang)
@@ -918,6 +965,7 @@ class TouchDashboardApp:
             "fl_max": self.frontlight_max,
         }
         hist_map = self.load_view_history(force=False)
+        img_map = self.load_view_images(force=False)
         self.renderer.render_view(
             out_path=out_path,
             views=self.views,
@@ -929,6 +977,7 @@ class TouchDashboardApp:
             last_action=self.last_action,
             ha_sync_str=self.ha_sync_str,
             show_controls=False,
+            images_map=img_map,
         )
         cmd = [
             self.fbink_bin,
@@ -1028,6 +1077,7 @@ class TouchDashboardApp:
             )
         else:
             hist_map = self.load_view_history(force=False)
+            img_map = self.load_view_images(force=False)
             self.hit_boxes = self.renderer.render_view(
                 out_path=out_path,
                 views=self.views,
@@ -1039,6 +1089,7 @@ class TouchDashboardApp:
                 last_action=self.last_action,
                 ha_sync_str=self.ha_sync_str,
                 show_controls=self.show_controls,
+                images_map=img_map,
             )
 
         if not flash:
