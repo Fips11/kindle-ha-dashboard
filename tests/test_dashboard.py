@@ -1161,6 +1161,8 @@ class TestPatternLock(unittest.TestCase):
             with open(cfg_path, "w", encoding="utf-8") as fh:
                 fh.write(
                     f'LOG_FILE="{log_path}"\n'
+                    f"SCREEN_WIDTH=758\n"
+                    f"SCREEN_HEIGHT=1024\n"
                     f"LOCK_MODE='control'\n"
                     f"LOCK_TIMEOUT_SEC=60\n"
                     f"LOCK_PATTERN_HASH='{h}'\n"
