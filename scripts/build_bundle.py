@@ -108,6 +108,15 @@ def main() -> int:
         f"Built {BUNDLE_TAR_PATH.name} v{meta['version']} "
         f"({meta['size']} bytes, {len(meta['files'])} files, sha256={str(meta['sha256'])[:12]}...)"  # type: ignore[arg-type]
     )
+    if "--no-previews" not in sys.argv[1:]:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import render_previews  # noqa: PLC0415
+
+        preview_dir = REPO_ROOT / "docs" / "previews"
+        files = render_previews.render_all_previews(str(preview_dir))
+        print(f"Rendered {len(files)} PNG previews into {preview_dir}")
     return 0
 
 

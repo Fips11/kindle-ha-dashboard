@@ -2,40 +2,73 @@
   "config": {
     "step": {
       "user": {
-        "title": "Select Kindle HA E-Ink Dashboard",
-        "description": "Choose a Kindle discovered on your local network or enter an IP address manually.",
+        "title": "Step 1/2: Pair Kindle HA E-Ink Dashboard",
+        "description": "Choose a Kindle on your local network or enter an IP manually. On the Kindle, open **Menu → Options → HA Instances** and tap **Pair** to display the 6-digit PIN.",
         "data": {
           "device": "Kindle device",
-          "access_token": "API Token (optional)"
+          "access_token": "6-digit Pairing PIN from Kindle (HA → Kindle)"
+        },
+        "data_description": {
+          "access_token": "Allows Home Assistant to control the Kindle and push updates. Derived securely via SPEKE key exchange (manual API token also accepted)."
         }
       },
       "manual": {
-        "title": "Connect Kindle HA E-Ink Dashboard",
-        "description": "Configure the connection to the local HTTP endpoint on your Kindle.",
+        "title": "Step 1/2: Connect & Pair Kindle",
+        "description": "Enter your Kindle IP and the 6-digit Pairing PIN shown on the Kindle under **Menu → Options → HA Instances**.",
         "data": {
           "host": "Host / IP Address",
           "port": "API Port",
-          "access_token": "API Token (optional)"
+          "access_token": "6-digit Pairing PIN from Kindle (HA → Kindle)"
+        },
+        "data_description": {
+          "access_token": "Allows Home Assistant to control the Kindle and push updates (visible 6-digit PIN from Kindle display)."
         }
       },
       "zeroconf_confirm": {
-        "title": "Kindle discovered: {name}",
-        "description": "Do you want to add **{name}** (`{host}:{port}`) to Home Assistant?",
+        "title": "Step 1/2: Pair {name}",
+        "description": "Pair **{name}** (`{host}:{port}`) with Home Assistant. On the Kindle, open **Menu → Options → HA Instances** and tap **Pair** to display the 6-digit PIN.",
         "data": {
-          "access_token": "API Token (optional)"
+          "access_token": "6-digit Pairing PIN from Kindle (HA → Kindle)"
+        },
+        "data_description": {
+          "access_token": "Allows Home Assistant to control the Kindle and push updates."
+        }
+      },
+      "ha_profile": {
+        "title": "Step 2/2: Send Home Assistant Token to {name}",
+        "description": "Pairing (**HA → Kindle**) succeeded! To let the Kindle load dashboards and control entities (**Kindle → HA**), it needs a Home Assistant token.\n\n**Where to get it:** In Home Assistant, click your **Profile (bottom left) → Security → Long-Lived Access Tokens → Create token**.\n\nThe Kindle automatically receives the detected HA address (`{ha_url}`). You can pick which dashboard to display on the Kindle device page afterwards, or leave the token blank to skip for now.",
+        "data": {
+          "ha_url": "Home Assistant URL (use IPv4, not .local)",
+          "ha_token": "HA Long-Lived Access Token (Kindle → HA, optional)"
+        },
+        "data_description": {
+          "ha_token": "Allows the Kindle to read dashboards and switch entities in Home Assistant. Stored only on the Kindle (never saved in HA)."
         }
       },
       "reconfigure": {
         "title": "Reconfigure Kindle connection",
+        "description": "Update IP/Port or enter a new 6-digit Pairing PIN from **Menu → Options → HA Instances** on the Kindle. Leave the PIN blank to keep the existing pairing.",
         "data": {
           "host": "Host / IP Address",
           "port": "API Port",
-          "access_token": "API Token (leave blank to keep existing)"
+          "access_token": "New 6-digit Pairing PIN from Kindle (optional)"
+        },
+        "data_description": {
+          "access_token": "Re-pairs HA → Kindle control access. Leave blank to keep existing pairing."
         }
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect to Kindle (/api/status unreachable)."
+      "cannot_connect": "Failed to connect to Kindle (device unreachable).",
+      "forbidden_ip": "This Home Assistant IP is blocked on the Kindle. Check Menu → Options → HA Instances and tap Allow.",
+      "invalid_auth": "Authentication rejected. Re-pair via Menu → Options → HA Instances on the Kindle.",
+      "missing_token": "Enter the 6-digit Pairing PIN shown on the Kindle.",
+      "pairing_not_active": "Pairing mode is not open on the Kindle. Open Menu → Options → HA Instances and tap Pair.",
+      "invalid_pin": "Wrong 6-digit Pairing PIN. Check the code on the Kindle and try again.",
+      "pairing_locked": "Pairing closed after 3 failed attempts. Tap 'New Code' on the Kindle to try again.",
+      "pairing_ip_mismatch": "Pairing on the Kindle was started for a different IP address. Tap '+ Pair New HA Instance' on the Kindle.",
+      "invalid_url": "Enter a valid http:// or https:// URL.",
+      "invalid_dashboard_path": "Dashboard path may only contain letters, digits, underscores, and hyphens."
     },
     "abort": {
       "already_configured": "This Kindle device is already configured.",
@@ -47,18 +80,29 @@
   "options": {
     "step": {
       "init": {
-        "title": "Push Home Assistant Profile to Kindle",
-        "description": "Send this Home Assistant URL and a Long-Lived Access Token directly to the Kindle (stored in ha_profiles.json on the Kindle, never saved in Home Assistant options).",
+        "title": "Pair & Connect Kindle",
+        "description": "Kindle `{host}` (target URL: `{ha_url}`):\n\n1. **6-digit Pairing PIN (HA → Kindle):** Secures the connection from HA to the Kindle.\n   - Current PIN: **{pairing_status}**\n\n2. **HA Long-Lived Access Token (Kindle → HA):** Enables controlling HA from the Kindle (stored only on the Kindle).\n   - Current Token: **{ha_token_status}**\n\nLeave a field blank to keep its existing value.",
         "data": {
-          "ha_url": "Home Assistant URL (use IPv4, not .local)",
-          "ha_token": "Long-Lived Access Token",
-          "ha_dashboard_path": "Dashboard path",
-          "activate": "Activate immediately on Kindle"
+          "access_token": "1. 6-digit Pairing PIN from Kindle (secures HA → Kindle)",
+          "ha_url": "Home Assistant URL (fallback, use IPv4)",
+          "ha_token": "2. HA Long-Lived Access Token (enables Kindle → HA)"
+        },
+        "data_description": {
+          "access_token": "Available at: Kindle Menu → Options → HA Instances → Pair. Leave blank to keep existing pairing.",
+          "ha_url": "Only needed if HA could not auto-detect its LAN IP.",
+          "ha_token": "Available at: HA Profile → Security → Long-Lived Access Tokens. Leave blank to keep existing token on Kindle."
         }
       }
     },
     "error": {
-      "cannot_connect": "Failed to send profile to Kindle (check connection, API token, and IP filter).",
+      "cannot_connect": "Failed to connect to Kindle (device unreachable).",
+      "forbidden_ip": "This Home Assistant IP is blocked on the Kindle. Check Menu → Options → HA Instances and tap Allow.",
+      "invalid_auth": "Kindle rejected authentication. Enter the 6-digit Pairing PIN from the Kindle above first.",
+      "nothing_provided": "Enter either the 6-digit Pairing PIN from the Kindle, a Home Assistant Long-Lived Access Token, or both.",
+      "pairing_not_active": "Pairing mode is not open on the Kindle. Open Menu → Options → HA Instances and tap Pair.",
+      "invalid_pin": "Wrong 6-digit Pairing PIN. Check the code on the Kindle and try again.",
+      "pairing_locked": "Pairing closed after 3 failed attempts. Tap 'New Code' on the Kindle to try again.",
+      "pairing_ip_mismatch": "Pairing on the Kindle was started for a different IP address. Tap '+ Pair New HA Instance' on the Kindle.",
       "invalid_url": "Enter a valid http:// or https:// URL.",
       "missing_token": "Enter a Home Assistant Long-Lived Access Token.",
       "invalid_dashboard_path": "Dashboard path may only contain letters, digits, underscores, and hyphens."

@@ -10,6 +10,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -33,7 +34,6 @@ DASHBOARD_PATH_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 LOCK_MODES = ("off", "control", "full")
 LOCK_HASH_RE = re.compile(r"^(|sha256\$[0-9a-f]{16}\$[0-9a-f]{64})$")
 SUPPORTED_LANGS = ("en", "de")
-IP_FILTER_MODES = ("blacklist", "allowlist")
 AUTOSTART_MODES = ("interactive", "sleep")
 ON_CHARGE_START_MODES = ("wake_interactive", "sync_only", "ignore")
 ON_CHARGE_END_MODES = ("wake_interactive", "sync_only", "sleep", "ignore")
@@ -60,8 +60,6 @@ DEFAULT_CONFIG: Dict[str, str] = {
     "API_TOKEN": "",
     "MDNS_ENABLED": "1",
     "ALLOW_REMOTE_UPDATE": "0",
-    "IP_FILTER_MODE": "blacklist",
-    "ALLOWED_IPS": "",
     "BLOCKED_IPS": "",
     "LOCK_MODE": "off",
     "LOCK_TIMEOUT_SEC": "60",
@@ -224,14 +222,6 @@ def validate_ui_lang(lang: str) -> str:
     return clean
 
 
-def validate_ip_filter_mode(mode: str) -> str:
-    """Validate client IP filter mode (blacklist | allowlist)."""
-    clean = str(mode or "").strip().lower()
-    if clean not in IP_FILTER_MODES:
-        raise ValueError(f"Invalid IP filter mode '{mode}' (allowed: blacklist, allowlist)")
-    return clean
-
-
 def validate_on_charge_start(mode: str) -> str:
     """Validate behavior when charger is plugged in (wake_interactive | sync_only | ignore)."""
     clean = str(mode or "").strip().lower()
@@ -360,9 +350,10 @@ def load_ha_profiles(path: str = HA_PROFILES_FILE) -> Dict[str, Dict[str, str]]:
         for host, entry in data.items():
             if not isinstance(host, str) or not isinstance(entry, dict):
                 continue
-            url = str(entry.get("url") or "").strip().rstrip("/")
-            if not url:
+            norm_host = host.strip().lower()
+            if not norm_host:
                 continue
+            url = str(entry.get("url") or "").strip().rstrip("/")
             raw_tok = str(entry.get("token") or "").strip()
             if raw_tok and secret_store.is_encrypted(raw_tok):
                 try:
@@ -372,10 +363,32 @@ def load_ha_profiles(path: str = HA_PROFILES_FILE) -> Dict[str, Dict[str, str]]:
                         "Cannot decrypt HA profile token for '%s': %s", host, exc
                     )
                     raw_tok = ""
-            out[host.strip().lower()] = {
+            raw_api_tok = str(entry.get("api_token") or "").strip()
+            if raw_api_tok and secret_store.is_encrypted(raw_api_tok):
+                try:
+                    raw_api_tok = secret_store.decrypt_token(raw_api_tok)
+                except secret_store.SecretDecryptError as exc:
+                    logging.getLogger("ha_dashboard.common").error(
+                        "Cannot decrypt paired API token for '%s': %s", host, exc
+                    )
+                    raw_api_tok = ""
+            raw_state = str(entry.get("pairing_state") or "").strip().lower()
+            if raw_api_tok:
+                pairing_state = "paired"
+            elif raw_state == "revoked":
+                pairing_state = "revoked"
+            else:
+                pairing_state = "none"
+            client_id = str(entry.get("client_id") or "").strip()
+            if not url and not raw_tok and not raw_api_tok and pairing_state != "revoked":
+                continue
+            out[norm_host] = {
                 "url": url,
                 "token": raw_tok,
                 "dashboard_path": str(entry.get("dashboard_path") or "kindle-dashboard").strip(),
+                "api_token": raw_api_tok,
+                "pairing_state": pairing_state,
+                "client_id": client_id,
             }
         if cache_sig is not None:
             _HA_PROFILES_CACHE[abs_path] = (cache_sig, {h: dict(e) for h, e in out.items()})
@@ -389,12 +402,29 @@ def save_ha_profiles(profiles: Dict[str, Dict[str, str]], path: str = HA_PROFILE
     """Atomically write HA profiles JSON with device-encrypted tokens."""
     to_disk: Dict[str, Dict[str, str]] = {}
     for host, entry in profiles.items():
+        norm_host = str(host or "").strip().lower()
+        if not norm_host or not isinstance(entry, dict):
+            continue
         tok = str(entry.get("token") or "").strip()
-        to_disk[host] = {
+        api_tok = str(entry.get("api_token") or "").strip()
+        raw_state = str(entry.get("pairing_state") or "").strip().lower()
+        if api_tok:
+            pairing_state = "paired"
+        elif raw_state == "revoked":
+            pairing_state = "revoked"
+        else:
+            pairing_state = "none"
+        rec: Dict[str, str] = {
             "url": str(entry.get("url") or "").strip(),
             "token": secret_store.encrypt_token(tok) if tok else "",
             "dashboard_path": str(entry.get("dashboard_path") or "kindle-dashboard").strip(),
+            "api_token": secret_store.encrypt_token(api_tok) if api_tok else "",
+            "pairing_state": pairing_state,
         }
+        client_id = str(entry.get("client_id") or "").strip()
+        if client_id:
+            rec["client_id"] = client_id
+        to_disk[norm_host] = rec
     atomic_write_text(path, json.dumps(to_disk, indent=2, ensure_ascii=False) + "\n")
     _HA_PROFILES_CACHE.pop(os.path.abspath(path), None)
 
@@ -405,7 +435,7 @@ def upsert_ha_profile(
     dashboard_path: str = "kindle-dashboard",
     path: str = HA_PROFILES_FILE,
 ) -> Tuple[str, Dict[str, Dict[str, str]]]:
-    """Add or update a saved HA profile keyed by its host/IP."""
+    """Add or update a saved HA profile keyed by its host/IP (preserving pairing fields)."""
     clean_url = validate_ha_url(url)
     host = extract_host_from_url(clean_url)
     if not host:
@@ -413,13 +443,96 @@ def upsert_ha_profile(
     clean_dash = validate_dashboard_path(dashboard_path or "kindle-dashboard")
     profiles = load_ha_profiles(path)
     existing = profiles.get(host, {})
+    api_tok = str(existing.get("api_token") or "").strip()
+    pairing_state = "paired" if api_tok else str(existing.get("pairing_state") or "none")
     profiles[host] = {
         "url": clean_url,
         "token": token.strip() if token else str(existing.get("token") or ""),
         "dashboard_path": clean_dash,
+        "api_token": api_tok,
+        "pairing_state": pairing_state,
+        "client_id": str(existing.get("client_id") or "").strip(),
     }
     save_ha_profiles(profiles, path)
     return host, profiles
+
+
+def set_client_pairing_token(
+    host: str,
+    api_token: str,
+    client_id: str = "",
+    path: str = HA_PROFILES_FILE,
+) -> Tuple[str, Dict[str, Dict[str, str]]]:
+    """Store a per-instance paired API token (preserving any existing HA URL/token)."""
+    norm_host = str(host or "").strip().lower()
+    clean_tok = str(api_token or "").strip()
+    clean_cid = str(client_id or "").strip()
+    if not norm_host:
+        raise ValueError("Host is required for pairing token storage")
+    if not clean_tok:
+        raise ValueError("Paired API token must not be empty")
+    profiles = load_ha_profiles(path)
+    existing = dict(profiles.get(norm_host) or {})
+
+    # If the same HA instance (client_id) moved to a new IP via DHCP, migrate its HA settings
+    if clean_cid:
+        for old_host, old_entry in list(profiles.items()):
+            if old_host != norm_host and str(old_entry.get("client_id") or "").strip() == clean_cid:
+                if not existing.get("url") and old_entry.get("url"):
+                    existing["url"] = old_entry["url"]
+                if not existing.get("token") and old_entry.get("token"):
+                    existing["token"] = old_entry["token"]
+                if not existing.get("dashboard_path") and old_entry.get("dashboard_path"):
+                    existing["dashboard_path"] = old_entry["dashboard_path"]
+                # Clear stale pairing token on old IP so only the active pairing remains valid
+                old_entry["api_token"] = ""
+                old_entry["pairing_state"] = "none"
+
+    profiles[norm_host] = {
+        "url": str(existing.get("url") or "").strip(),
+        "token": str(existing.get("token") or "").strip(),
+        "dashboard_path": str(existing.get("dashboard_path") or "kindle-dashboard").strip(),
+        "api_token": clean_tok,
+        "pairing_state": "paired",
+        "client_id": clean_cid or str(existing.get("client_id") or "").strip(),
+    }
+    save_ha_profiles(profiles, path)
+    return norm_host, profiles
+
+
+def revoke_client_pairing_token(
+    host: str,
+    path: str = HA_PROFILES_FILE,
+) -> Tuple[bool, Dict[str, Dict[str, str]]]:
+    """Revoke a host's paired API token while preserving its stored HA_TOKEN & URL."""
+    norm_host = str(host or "").strip().lower()
+    profiles = load_ha_profiles(path)
+    existing = profiles.get(norm_host)
+    if not existing:
+        return False, profiles
+    was_paired = bool(str(existing.get("api_token") or "").strip())
+    profiles[norm_host] = {
+        "url": str(existing.get("url") or "").strip(),
+        "token": str(existing.get("token") or "").strip(),
+        "dashboard_path": str(existing.get("dashboard_path") or "kindle-dashboard").strip(),
+        "api_token": "",
+        "pairing_state": "revoked",
+        "client_id": str(existing.get("client_id") or "").strip(),
+    }
+    save_ha_profiles(profiles, path)
+    return was_paired, profiles
+
+
+def get_paired_api_tokens(profiles: Dict[str, Dict[str, str]]) -> Dict[str, str]:
+    """Extract {host: api_token} for all currently paired HA instances."""
+    out: Dict[str, str] = {}
+    for host, entry in (profiles or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        tok = str(entry.get("api_token") or "").strip()
+        if tok:
+            out[str(host).strip().lower()] = tok
+    return out
 
 
 def _format_shell_assignment(key: str, val: str, int_keys: set[str]) -> str:
@@ -438,14 +551,10 @@ def _format_shell_assignment(key: str, val: str, int_keys: set[str]) -> str:
         val_str = clean_am
     elif key == "LOCK_MODE":
         val_str = validate_lock_mode(val_str)
-    elif key == "UI_LANG":
-        val_str = validate_ui_lang(val_str)
-    elif key == "IP_FILTER_MODE":
-        val_str = validate_ip_filter_mode(val_str)
-    elif key in ("ALLOWED_IPS", "BLOCKED_IPS"):
-        val_str = validate_ip_list(val_str)
     elif key == "HA_URL":
         val_str = validate_ha_url(val_str)
+    elif key == "BLOCKED_IPS":
+        val_str = validate_ip_list(val_str)
     elif key == "LOCK_PATTERN_HASH":
         if not LOCK_HASH_RE.fullmatch(val_str):
             raise ValueError("Invalid format for LOCK_PATTERN_HASH")
@@ -453,6 +562,22 @@ def _format_shell_assignment(key: str, val: str, int_keys: set[str]) -> str:
         return f"{key}={val_str}"
     escaped = val_str.replace("'", "'\"'\"'")
     return f"{key}='{escaped}'"
+
+
+def generate_api_token() -> str:
+    """Generate a cryptographically secure random Bearer token for the local Kindle API."""
+    return secrets.token_urlsafe(32)
+
+
+def ensure_api_token(cfg: Dict[str, str], cfg_path: str = CFG_FILE) -> str:
+    """Return existing API_TOKEN or generate and persist a fresh random token on first start."""
+    existing = str(cfg.get("API_TOKEN") or "").strip()
+    if existing:
+        return existing
+    token = generate_api_token()
+    update_config_values({"API_TOKEN": token}, cfg_path)
+    cfg["API_TOKEN"] = token
+    return token
 
 
 def update_config_values(updates: Dict[str, str], cfg_path: str = CFG_FILE) -> None:
@@ -544,8 +669,10 @@ def migrate_plaintext_secrets(
         if isinstance(raw_profiles, dict):
             has_plain = any(
                 isinstance(e, dict)
-                and str(e.get("token") or "").strip()
-                and not secret_store.is_encrypted(str(e.get("token") or "").strip())
+                and (
+                    (str(e.get("token") or "").strip() and not secret_store.is_encrypted(str(e.get("token") or "").strip()))
+                    or (str(e.get("api_token") or "").strip() and not secret_store.is_encrypted(str(e.get("api_token") or "").strip()))
+                )
                 for e in raw_profiles.values()
             )
             if has_plain:
@@ -942,8 +1069,9 @@ def read_pw2_system_sensors() -> Dict[str, Optional[Any]]:
 
     storage_free_mb: Optional[int] = None
     try:
-        if os.path.exists("/mnt/us"):
-            st = os.statvfs("/mnt/us")
+        statvfs_fn = getattr(os, "statvfs", None)
+        if statvfs_fn is not None and os.path.exists("/mnt/us"):
+            st = statvfs_fn("/mnt/us")
             storage_free_mb = int((st.f_bavail * st.f_frsize) // (1024 * 1024))
     except Exception:
         pass

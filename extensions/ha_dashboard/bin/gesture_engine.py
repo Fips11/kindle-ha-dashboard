@@ -284,7 +284,8 @@ def extract_entity_ratio(entity_id: str, state_obj: Optional[Dict[str, Any]]) ->
     if not state_obj or "." not in entity_id:
         return None
     domain = entity_id.split(".", 1)[0]
-    attrs = state_obj.get("attributes") if isinstance(state_obj.get("attributes"), dict) else {}
+    raw_attrs = state_obj.get("attributes")
+    attrs: Dict[str, Any] = raw_attrs if isinstance(raw_attrs, dict) else {}
     raw_state = str(state_obj.get("state", "")).lower()
 
     if domain == "light":
@@ -353,7 +354,8 @@ def compute_entity_slider_call(
     domain = entity_id.split(".", 1)[0]
     if domain not in SLIDER_DOMAINS:
         return None
-    attrs = (state_obj or {}).get("attributes") if isinstance((state_obj or {}).get("attributes"), dict) else {}
+    raw_attrs = (state_obj or {}).get("attributes")
+    attrs: Dict[str, Any] = raw_attrs if isinstance(raw_attrs, dict) else {}
     raw_state = str((state_obj or {}).get("state", "")).lower()
 
     if domain == "light":
@@ -481,13 +483,13 @@ def sanitize_gesture_store(raw: Any) -> Dict[str, Any]:
     for item in (raw.get("sliders") or [])[:MAX_SLIDERS]:
         if not isinstance(item, dict):
             continue
-        sid = str(item.get("id") or "").strip()
-        if not sid:
+        slider_id = str(item.get("id") or "").strip()
+        if not slider_id:
             continue
         out_sliders.append(
             {
-                "id": sid[:48],
-                "name": str(item.get("name") or sid)[:64],
+                "id": slider_id[:48],
+                "name": str(item.get("name") or slider_id)[:64],
                 "kind": str(item.get("kind") or "circle")[:24],
                 "target": str(item.get("target") or "ha_entity")[:24],
                 "entity_id": str(item.get("entity_id") or "")[:96],
