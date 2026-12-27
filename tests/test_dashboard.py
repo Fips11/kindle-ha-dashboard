@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import base64
+import io
+import json
 import os
 import socket
 import struct
@@ -467,6 +468,46 @@ class TestHaClient(unittest.TestCase):
             s1.close()
             s2.close()
 
+    def test_resolve_and_fetch_image_auth_and_size_limit(self) -> None:
+        url, is_ha = ha_client.resolve_image_url("http://192.168.1.10:8123", "/api/camera_proxy/camera.sat?token=abc")
+        self.assertEqual(url, "http://192.168.1.10:8123/api/camera_proxy/camera.sat?token=abc")
+        self.assertTrue(is_ha)
+
+        ext_url, ext_is_ha = ha_client.resolve_image_url("http://192.168.1.10:8123", "http://192.168.1.2:8000/satellite.png")
+        self.assertEqual(ext_url, "http://192.168.1.2:8000/satellite.png")
+        self.assertFalse(ext_is_ha)
+
+        same_url, same_is_ha = ha_client.resolve_image_url("http://192.168.1.10:8123", "http://192.168.1.10:8123/local/a.png")
+        self.assertEqual(same_url, "http://192.168.1.10:8123/local/a.png")
+        self.assertTrue(same_is_ha)
+
+        self.assertEqual(ha_client.resolve_image_url("http://192.168.1.10:8123", "media-source://foo"), ("", False))
+
+        # HA-origin request sends Bearer token; external request does not
+        resp_ha = mock.Mock(headers={"Content-Length": "4"})
+        resp_ha.raise_for_status = mock.Mock()
+        resp_ha.iter_content.return_value = [b"\x89PNG"]
+        with mock.patch.object(ha_client._SESSION, "get", return_value=resp_ha) as get_ha:
+            data = ha_client.fetch_image("http://192.168.1.10:8123", "secret-token", "/local/sat.png")
+        self.assertEqual(data, b"\x89PNG")
+        self.assertEqual(get_ha.call_args.kwargs["headers"].get("Authorization"), "Bearer secret-token")
+
+        resp_ext = mock.Mock(headers={"Content-Length": "4"})
+        resp_ext.raise_for_status = mock.Mock()
+        resp_ext.iter_content.return_value = [b"\x89PNG"]
+        with mock.patch.object(ha_client._SESSION, "get", return_value=resp_ext) as get_ext:
+            data2 = ha_client.fetch_image("http://192.168.1.10:8123", "secret-token", "http://192.168.1.2:8000/satellite.png")
+        self.assertEqual(data2, b"\x89PNG")
+        self.assertNotIn("Authorization", get_ext.call_args.kwargs["headers"])
+
+        # Oversized image is rejected
+        resp_big = mock.Mock(headers={})
+        resp_big.raise_for_status = mock.Mock()
+        resp_big.iter_content.return_value = [b"x" * 64, b"y" * 64]
+        with mock.patch.object(ha_client._SESSION, "get", return_value=resp_big):
+            with self.assertRaises(ValueError):
+                ha_client.fetch_image("http://192.168.1.10:8123", "secret-token", "/local/huge.png", max_bytes=100)
+
 
 class TestEinkRenderer(unittest.TestCase):
     """Tests for state formatting, chart keys, and E-Ink rendering."""
@@ -646,6 +687,231 @@ class TestEinkRenderer(unittest.TestCase):
                 self.assertGreater(y1 - y0, 84)
                 self.assertTrue(0 <= x0 < x1 <= eink_renderer.WIDTH and 0 <= y0 < y1 <= eink_renderer.HEIGHT)
 
+    def test_picture_and_picture_entity_render_grayscale(self) -> None:
+        renderer = eink_renderer.EinkDashboardRenderer()
+        # Create a dark RGB PNG and a semi-transparent RGBA PNG
+        buf_rgb = io.BytesIO()
+        Image.new("RGB", (320, 180), (40, 80, 120)).save(buf_rgb, format="PNG")
+        rgb_bytes = buf_rgb.getvalue()
+
+        buf_rgba = io.BytesIO()
+        rgba_img = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+        rgba_img.paste((20, 20, 20, 255), (40, 40, 160, 160))
+        rgba_img.save(buf_rgba, format="PNG")
+        rgba_bytes = buf_rgba.getvalue()
+
+        states = {
+            "camera.satellite": {
+                "state": "idle",
+                "attributes": {
+                    "friendly_name": "Satellite",
+                    "entity_picture": "/api/camera_proxy/camera.satellite?token=tok1",
+                },
+            },
+            "light.porch": {
+                "state": "on",
+                "attributes": {"friendly_name": "Porch"},
+            },
+        }
+        view = {
+            "title": "Media",
+            "cards": [
+                {
+                    "type": "picture",
+                    "title": "External Feed",
+                    "image": "http://192.168.1.2:8000/satellite.png",
+                    "fit_mode": "contain",
+                },
+                {
+                    "type": "picture-entity",
+                    "entity": "camera.satellite",
+                    "show_name": True,
+                    "show_state": True,
+                },
+                {
+                    "type": "picture-entity",
+                    "entity": "light.porch",
+                    "state_image": {"on": "/local/porch_on.png", "off": "/local/porch_off.png"},
+                },
+            ],
+        }
+        urls = eink_renderer.collect_view_picture_urls(view, states)
+        self.assertEqual(
+            urls,
+            [
+                "http://192.168.1.2:8000/satellite.png",
+                "/api/camera_proxy/camera.satellite?token=tok1",
+                "/local/porch_on.png",
+            ],
+        )
+
+        images_map = {
+            "http://192.168.1.2:8000/satellite.png": rgb_bytes,
+            "/api/camera_proxy/camera.satellite?token=tok1": rgba_bytes,
+            "/local/porch_on.png": b"not-a-valid-image",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            out_png = os.path.join(tmp, "pics.png")
+            hits = renderer.render_view(
+                out_png,
+                [view],
+                0,
+                states,
+                {},
+                {},
+                {"batt": "90%", "fl": 10},
+                "OK",
+                "12:00:00",
+                images_map=images_map,
+            )
+            with Image.open(out_png) as out_im:
+                self.assertEqual(out_im.mode, "L")
+                self.assertEqual(out_im.size, (eink_renderer.WIDTH, eink_renderer.HEIGHT))
+                # Verify dark grayscale pixels from the pasted RGB image appear in the first picture card area
+                crop = out_im.crop((100, 175, 650, 320))
+                lo, _hi = crop.getextrema()
+                self.assertLess(lo, 100)
+
+            # Toggle hit-box should exist for light.porch, not for camera.satellite
+            toggled = [payload for kind, _rect, payload in hits if kind == "entity_toggle"]
+            self.assertEqual(toggled, ["light.porch"])
+
+    def test_prepare_grayscale_image_defensive_limits_and_alpha(self) -> None:
+        # 1. Pixel-count guard rejects oversized images before pixel decode
+        buf_big = io.BytesIO()
+        Image.new("RGB", (200, 150), (10, 20, 30)).save(buf_big, format="PNG")
+        with self.assertRaises(ValueError):
+            eink_renderer._prepare_grayscale_image(buf_big.getvalue(), 100, 100, max_pixels=10_000)
+
+        # 2. Alpha compositing onto white via LA produces expected mid-gray (50% black on white ~= 127)
+        buf_rgba = io.BytesIO()
+        Image.new("RGBA", (80, 60), (0, 0, 0, 128)).save(buf_rgba, format="PNG")
+        with eink_renderer._prepare_grayscale_image(buf_rgba.getvalue(), 40, 30, fit_mode="contain") as pic:
+            self.assertEqual(pic.mode, "L")
+            self.assertEqual(pic.size, (40, 30))
+            val = pic.getpixel((20, 15))
+            self.assertTrue(120 <= val <= 135, f"expected ~127, got {val}")
+
+        # 3. JPEG draft() path and cover/fill modes produce bounded 'L' output
+        buf_jpg = io.BytesIO()
+        Image.new("RGB", (640, 480), (60, 60, 60)).save(buf_jpg, format="JPEG")
+        with eink_renderer._prepare_grayscale_image(buf_jpg.getvalue(), 120, 100, fit_mode="cover") as pic:
+            self.assertEqual(pic.mode, "L")
+            self.assertEqual(pic.size, (120, 100))
+        with eink_renderer._prepare_grayscale_image(buf_jpg.getvalue(), 120, 100, fit_mode="fill") as pic:
+            self.assertEqual(pic.mode, "L")
+            self.assertEqual(pic.size, (120, 100))
+
+    def test_horizontal_stack_grid_and_glance_layout(self) -> None:
+        now = time.time()
+        renderer = eink_renderer.EinkDashboardRenderer()
+        buf_sat = io.BytesIO()
+        Image.new("RGB", (320, 200), (50, 70, 90)).save(buf_sat, format="PNG")
+        sat_bytes = buf_sat.getvalue()
+
+        states = {
+            "sensor.temp": {"state": "32", "attributes": {"unit_of_measurement": "°F", "friendly_name": "Temp"}},
+            "sensor.sky": {"state": "Clear Night", "attributes": {"friendly_name": "Sky"}},
+            "sensor.hum": {"state": "63", "attributes": {"unit_of_measurement": "%", "friendly_name": "Humidity"}},
+            "light.porch": {"state": "on", "attributes": {"friendly_name": "Porch"}},
+            "sensor.next6": {"state": "3 AM · 31° · Clear Night", "attributes": {"friendly_name": "+6 Hours"}},
+            "camera.sat": {
+                "state": "idle",
+                "attributes": {"friendly_name": "GEO-19 Sat", "entity_picture": "/api/camera_proxy/camera.sat"},
+            },
+            "sensor.day1": {"state": "Sun · 44°/26° · Sunny", "attributes": {"friendly_name": "Today"}},
+            "sensor.day2": {"state": "Mon · 49°/40° · Partly Cloudy", "attributes": {"friendly_name": "Tomorrow"}},
+            "light.hall": {"state": "off", "attributes": {"friendly_name": "Hall"}},
+        }
+        history = {"sensor.temp": [(now - 3600, 34.0), (now, 32.0)]}
+        view = {
+            "title": "Weather",
+            "cards": [
+                {
+                    "type": "glance",
+                    "title": "Current Weather",
+                    "columns": 4,
+                    "entities": [
+                        {"entity": "sensor.temp", "name": "Temp"},
+                        {"entity": "sensor.sky", "name": "Sky"},
+                        {"entity": "sensor.hum", "name": "Humidity"},
+                        {"entity": "light.porch", "name": "Porch"},
+                    ],
+                },
+                {
+                    "type": "sensor",
+                    "entity": "sensor.temp",
+                    "graph": "line",
+                    "hours_to_show": 24,
+                    "name": "Temperature Trend",
+                },
+                {
+                    "type": "horizontal-stack",
+                    "cards": [
+                        {
+                            "type": "entities",
+                            "title": "Next 18 Hours",
+                            "entities": [
+                                {"entity": "sensor.next6", "name": "+6 Hours"},
+                                {"entity": "light.hall", "name": "Hall"},
+                            ],
+                        },
+                        {
+                            "type": "picture-entity",
+                            "entity": "camera.sat",
+                            "name": "GEO-19 Sat",
+                            "show_name": True,
+                            "show_state": False,
+                        },
+                    ],
+                },
+                {
+                    "type": "entities",
+                    "title": "5-Day Forecast",
+                    "entities": [
+                        {"entity": "sensor.day1", "name": "Today"},
+                        {"entity": "sensor.day2", "name": "Tomorrow"},
+                    ],
+                },
+            ],
+        }
+
+        self.assertEqual(eink_renderer.collect_view_picture_urls(view, states), ["/api/camera_proxy/camera.sat"])
+        charts = eink_renderer.collect_view_chart_entities(view)
+        self.assertEqual([c[0] for c in charts], ["Temperature Trend"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_png = os.path.join(tmp, "weather_2col.png")
+            hits = renderer.render_view(
+                out_png,
+                [view],
+                0,
+                states,
+                history,
+                {},
+                {"batt": "95%", "fl": 0},
+                "OK",
+                "21:40:00",
+                images_map={"/api/camera_proxy/camera.sat": sat_bytes},
+            )
+            with Image.open(out_png) as out_im:
+                self.assertEqual(out_im.mode, "L")
+                self.assertEqual(out_im.size, (eink_renderer.WIDTH, eink_renderer.HEIGHT))
+
+            # Verify glance toggle hit-box is in the right-most quarter of the top strip
+            porch_rects = [r for k, r, p in hits if k == "entity_toggle" and p == "light.porch"]
+            self.assertEqual(len(porch_rects), 1)
+            self.assertGreater(porch_rects[0][0], eink_renderer.WIDTH // 2)
+
+            # Verify left-column entity toggle hit-box stays in the left half
+            hall_rects = [r for k, r, p in hits if k == "entity_toggle" and p == "light.hall"]
+            self.assertEqual(len(hall_rects), 1)
+            self.assertLess(hall_rects[0][2], eink_renderer.WIDTH // 2 + 10)
+
+            # Verify chart hit-box key matches collect_view_chart_entities
+            chart_hits = [p for k, _r, p in hits if k == "chart_hours"]
+            self.assertEqual(chart_hits, ["Temperature Trend"])
+
 
 class TestTouchDashboard(unittest.TestCase):
     """Tests for gesture classification, timeframe cycling, and cache pruning."""
@@ -680,6 +946,51 @@ class TestTouchDashboard(unittest.TestCase):
             # Oldest 4 fresh entries (idx 0..3) should be evicted; newest should remain
             self.assertNotIn((0, 24, ("sensor.s0",)), app.history_cache)
             self.assertIn((0, 24, (f"sensor.s{total_fresh - 1}",)), app.history_cache)
+            for h in list(app.logger.handlers):
+                h.close()
+                app.logger.removeHandler(h)
+
+    def test_image_cache_load_fallback_and_pruning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.sh")
+            log_path = os.path.join(tmp, "test.log")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(f'LOG_FILE="{log_path}"\nHA_URL="http://192.168.1.10:8123"\nHA_TOKEN="tok"\n')
+
+            app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+            app.views = [
+                {
+                    "title": "Sat",
+                    "cards": [{"type": "picture", "image": "http://192.168.1.2:8000/satellite.png"}],
+                }
+            ]
+            app.view_idx = 0
+
+            with mock.patch.object(ha_client, "fetch_image", return_value=b"IMG1") as fetch_mock:
+                res1 = app.load_view_images(force=False)
+                res2 = app.load_view_images(force=False)
+            self.assertEqual(res1, {"http://192.168.1.2:8000/satellite.png": b"IMG1"})
+            self.assertEqual(res2, {"http://192.168.1.2:8000/satellite.png": b"IMG1"})
+            self.assertEqual(fetch_mock.call_count, 1)
+
+            # On forced refresh error, falls back to previously cached bytes
+            with mock.patch.object(ha_client, "fetch_image", side_effect=RuntimeError("timeout")):
+                res3 = app.load_view_images(force=True)
+            self.assertEqual(res3, {"http://192.168.1.2:8000/satellite.png": b"IMG1"})
+
+            # Pruning evicts expired and enforces IMAGE_CACHE_MAX_ENTRIES
+            now = 2000.0
+            app.image_cache.clear()
+            app.image_cache["expired"] = (now - 120.0, b"old")
+            total_fresh = touch_dashboard.IMAGE_CACHE_MAX_ENTRIES + 3
+            for idx in range(total_fresh):
+                app.image_cache[f"img_{idx}"] = (now - 20.0 + idx, b"x")
+            app._prune_image_cache(now)
+            self.assertNotIn("expired", app.image_cache)
+            self.assertEqual(len(app.image_cache), touch_dashboard.IMAGE_CACHE_MAX_ENTRIES)
+            self.assertNotIn("img_0", app.image_cache)
+            self.assertIn(f"img_{total_fresh - 1}", app.image_cache)
+
             for h in list(app.logger.handlers):
                 h.close()
                 app.logger.removeHandler(h)
@@ -850,6 +1161,8 @@ class TestPatternLock(unittest.TestCase):
             with open(cfg_path, "w", encoding="utf-8") as fh:
                 fh.write(
                     f'LOG_FILE="{log_path}"\n'
+                    f"SCREEN_WIDTH=758\n"
+                    f"SCREEN_HEIGHT=1024\n"
                     f"LOCK_MODE='control'\n"
                     f"LOCK_TIMEOUT_SEC=60\n"
                     f"LOCK_PATTERN_HASH='{h}'\n"
@@ -2136,6 +2449,242 @@ class TestClientIpControlAndHaSwitching(unittest.TestCase):
                     app._process_pending_commands()
                     self.assertTrue(box.get("ok"), msg=f"API cmd failed: {cmd} -> {box}")
                 self.assertNotIn("sl_lamp", [s["id"] for s in app.gesture_store["sliders"]])
+            finally:
+                for hnd in list(app.logger.handlers):
+                    hnd.close()
+                    app.logger.removeHandler(hnd)
+
+
+class TestMarkdownSupport(unittest.TestCase):
+    def test_ha_client_render_template(self):
+        sent_frames = []
+
+        class _FakeWsSession:
+            def __init__(self, messages):
+                self._messages = list(messages)
+
+            def __enter__(self):
+                return (object(), bytearray())
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        def _fake_send(_sock, text):
+            sent_frames.append(json.loads(text))
+
+        # Happy path: subscription ack (result) followed by rendered event
+        msgs = [
+            json.dumps({"id": 1, "type": "result", "success": True, "result": None}),
+            json.dumps({"id": 1, "type": "event", "event": {"result": "| **Today** | 37°/34° · Rainy |"}}),
+        ]
+        with mock.patch.object(ha_client, "_ws_session", return_value=_FakeWsSession(msgs)), \
+             mock.patch.object(ha_client, "_ws_send_text", side_effect=_fake_send), \
+             mock.patch.object(ha_client, "_ws_recv_message", side_effect=msgs):
+            out = ha_client.render_template("http://127.0.0.1:8123/", "tok123", "{{ 1 + 1 }}")
+        self.assertEqual(out, "| **Today** | 37°/34° · Rainy |")
+        self.assertEqual(len(sent_frames), 1)
+        self.assertEqual(sent_frames[0]["type"], "render_template")
+        self.assertEqual(sent_frames[0]["template"], "{{ 1 + 1 }}")
+        self.assertTrue(sent_frames[0]["report_errors"])
+
+        # Event error raises RuntimeError
+        err_msgs = [
+            json.dumps({"id": 1, "type": "result", "success": True, "result": None}),
+            json.dumps({"id": 1, "type": "event", "event": {"error": "UndefinedError"}}),
+        ]
+        with mock.patch.object(ha_client, "_ws_session", return_value=_FakeWsSession(err_msgs)), \
+             mock.patch.object(ha_client, "_ws_send_text", side_effect=_fake_send), \
+             mock.patch.object(ha_client, "_ws_recv_message", side_effect=err_msgs):
+            with self.assertRaises(RuntimeError):
+                ha_client.render_template("http://127.0.0.1:8123/", "tok123", "{{ bad }}")
+
+        # Result failure raises RuntimeError
+        fail_msgs = [
+            json.dumps({"id": 1, "type": "result", "success": False, "error": {"code": "invalid_format"}}),
+        ]
+        with mock.patch.object(ha_client, "_ws_session", return_value=_FakeWsSession(fail_msgs)), \
+             mock.patch.object(ha_client, "_ws_send_text", side_effect=_fake_send), \
+             mock.patch.object(ha_client, "_ws_recv_message", side_effect=fail_msgs):
+            with self.assertRaises(RuntimeError):
+                ha_client.render_template("http://127.0.0.1:8123/", "tok123", "{{ bad }}")
+
+        with self.assertRaises(ValueError):
+            ha_client.render_template("", "tok", "{{ 1 }}")
+
+    def test_collect_view_markdown_templates_and_parser(self):
+        self.assertTrue(eink_renderer.has_jinja_template("Hello {{ states('sensor.a') }}"))
+        self.assertTrue(eink_renderer.has_jinja_template("{% for x in [1] %}{{ x }}{% endfor %}"))
+        self.assertFalse(eink_renderer.has_jinja_template("Plain static markdown"))
+        self.assertFalse(eink_renderer.has_jinja_template(None))
+
+        view = {
+            "title": "Weather",
+            "sections": [
+                {
+                    "cards": [
+                        {"type": "markdown", "title": "Static", "content": "No jinja here"},
+                        {"type": "markdown", "title": "{{ 'Forecast' }}", "content": "{{ states('sensor.d1') }}"},
+                        {
+                            "type": "horizontal-stack",
+                            "cards": [
+                                {"type": "markdown", "content": "{{ states('sensor.d1') }}"},
+                                {"type": "markdown", "content": "{% if true %}Yes{% endif %}"},
+                            ],
+                        },
+                    ]
+                }
+            ],
+        }
+        tpls = eink_renderer.collect_view_markdown_templates(view)
+        self.assertEqual(
+            tpls,
+            [
+                "{{ states('sensor.d1') }}",
+                "{{ 'Forecast' }}",
+                "{% if true %}Yes{% endif %}",
+            ],
+        )
+
+        # Inline parser
+        runs = eink_renderer._parse_markdown_inline("See **Today** (`rain`) and [link](https://example.com) *now*")
+        self.assertIn(("Today", True), runs)
+        plain_joined = "".join(t for t, _ in runs)
+        self.assertEqual(plain_joined, "See Today (rain) and link now")
+
+        # Block parser: headerless table + heading + list + hr + paragraph
+        md = (
+            "| | |\n"
+            "|:---|---:|\n"
+            "| **Today** | 37°/34° · Rainy |\n"
+            "| **Sun** | 46°/33° · Cloudy |\n\n"
+            "## Notes\n"
+            "- Item one\n"
+            "1. Step one\n"
+            "---\n"
+            "Paragraph text\n"
+        )
+        blocks = eink_renderer._parse_markdown_blocks(md)
+        self.assertEqual([b["kind"] for b in blocks], ["table", "heading", "list_item", "list_item", "hr", "paragraph"])
+        self.assertIsNone(blocks[0]["header"])
+        self.assertEqual(blocks[0]["alignments"], ["left", "right"])
+        self.assertEqual(len(blocks[0]["rows"]), 2)
+        self.assertEqual(blocks[1]["level"], 2)
+
+    def test_render_markdown_card_in_weather_layout_and_text_only(self):
+        tpl = "{% for i in range(5) %}{{ i }}{% endfor %}"
+        rendered_md = (
+            "| | |\n"
+            "|:---|---:|\n"
+            "| **Today** | 37°/34° · Rainy · 0.21in |\n"
+            "| **Tomorrow** | 45°/30° · Sunny |\n"
+            "| **Sun** | 46°/33° · Cloudy · 0.01in |\n"
+            "| **Mon** | 44°/39° · Pouring · 1.08in |\n"
+            "| **Tue** | 42°/30° · Sunny |"
+        )
+        view = {
+            "title": "Weather",
+            "sections": [
+                {
+                    "cards": [
+                        {
+                            "type": "sensor",
+                            "entity": "sensor.temp",
+                            "graph": "line",
+                            "hours_to_show": 24,
+                            "name": "Temp Trend",
+                        },
+                        {
+                            "type": "markdown",
+                            "title": "5-Day Forecast",
+                            "content": tpl,
+                        },
+                    ]
+                }
+            ],
+        }
+        now = time.time()
+        states = {"sensor.temp": {"state": "37", "attributes": {"unit_of_measurement": "°F"}}}
+        history = {"sensor.temp": [(now - 3600 * i, 35.0 + i * 0.5) for i in range(12, -1, -1)]}
+        renderer = eink_renderer.EinkDashboardRenderer(width=758, height=1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_png = os.path.join(tmp, "weather_md.png")
+            renderer.render_view(
+                out_path=out_png,
+                views=[view],
+                view_idx=0,
+                states=states,
+                history_map=history,
+                chart_hours_overrides={},
+                telemetry={"batt": "90%", "fl": 4, "fl_max": 24},
+                last_action="OK",
+                ha_sync_str="08:00:00",
+                markdown_map={tpl: rendered_md},
+            )
+            with Image.open(out_png) as im:
+                self.assertEqual(im.size, (758, 1024))
+                # Verify bottom region (where 5-Day Forecast markdown card sits) has non-white pixels
+                bottom_crop = im.crop((20, 620, 738, 880))
+                extrema = bottom_crop.getextrema()
+                self.assertLess(extrema[0], 100, "Expected rendered markdown card content in bottom region")
+
+            # Also verify text_only + mixed markdown blocks render cleanly without errors
+            mixed_view = {
+                "title": "Notes",
+                "cards": [
+                    {
+                        "type": "markdown",
+                        "text_only": True,
+                        "content": "# Summary\n- **Bold** bullet with a long sentence that wraps across the card width cleanly\n---\n| A | B | C |\n|---|:---:|---:|\n| 1 | 2 | 3 |",
+                    }
+                ],
+            }
+            out_mixed = os.path.join(tmp, "mixed_md.png")
+            renderer.render_view(
+                out_path=out_mixed,
+                views=[mixed_view],
+                view_idx=0,
+                states={},
+                history_map={},
+                chart_hours_overrides={},
+                telemetry={"batt": "90%", "fl": 4, "fl_max": 24},
+                last_action="OK",
+                ha_sync_str="08:00:00",
+            )
+            self.assertTrue(os.path.exists(out_mixed))
+
+    def test_markdown_cache_load_fallback_and_pruning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.sh")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    'HA_URL="http://127.0.0.1:8123"\n'
+                    'HA_TOKEN="tok"\n'
+                    f'LOG_FILE="{os.path.join(tmp, "td.log")}"\n'
+                )
+            app = touch_dashboard.TouchDashboardApp(cfg_path=cfg_path)
+            try:
+                tpl = "{{ states('sensor.kindle_weather_day_3') }}"
+                app.views = [{"title": "Weather", "cards": [{"type": "markdown", "title": "5-Day", "content": tpl}]}]
+                app.view_idx = 0
+
+                with mock.patch.object(ha_client, "render_template", return_value="Sun · 46°/33°") as m_tpl:
+                    res1 = app.load_view_markdown(force=False)
+                    res2 = app.load_view_markdown(force=False)
+                self.assertEqual(res1[tpl], "Sun · 46°/33°")
+                self.assertEqual(res2[tpl], "Sun · 46°/33°")
+                self.assertEqual(m_tpl.call_count, 1)
+
+                # Force refresh with network error falls back to stale cache
+                with mock.patch.object(ha_client, "render_template", side_effect=RuntimeError("offline")):
+                    res3 = app.load_view_markdown(force=True)
+                self.assertEqual(res3[tpl], "Sun · 46°/33°")
+
+                # Cache pruning caps entries at MARKDOWN_CACHE_MAX_ENTRIES
+                now = time.time()
+                for idx in range(touch_dashboard.MARKDOWN_CACHE_MAX_ENTRIES + 5):
+                    app.markdown_cache[f"{{{{ {idx} }}}}"] = (now - idx * 0.1, str(idx))
+                app._prune_markdown_cache(now)
+                self.assertLessEqual(len(app.markdown_cache), touch_dashboard.MARKDOWN_CACHE_MAX_ENTRIES)
             finally:
                 for hnd in list(app.logger.handlers):
                     hnd.close()

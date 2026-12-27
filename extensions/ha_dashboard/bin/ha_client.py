@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -23,6 +24,7 @@ import common
 
 LOVELACE_CACHE = "/tmp/ha_dashboard_lovelace.json"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+IMAGE_MAX_BYTES = 8 * 1024 * 1024
 
 logger = logging.getLogger("ha_dashboard.client")
 
@@ -134,22 +136,14 @@ def _load_cached_lovelace(cache_path: str = LOVELACE_CACHE) -> Optional[Dict[str
         return None
 
 
-def fetch_lovelace_config(
-    base_url: str,
-    token: str,
-    url_path: str = "kindle-dashboard",
-    timeout: float = 6.0,
-    cache_path: str = LOVELACE_CACHE,
-) -> Optional[Dict[str, Any]]:
-    """Fetch Lovelace dashboard config via HA WebSocket API with atomic cache fallback."""
-    if not base_url or not token:
-        return _load_cached_lovelace(cache_path)
-
+@contextmanager
+def _ws_session(base_url: str, token: str, timeout: float = 6.0):
+    """Open an authenticated Home Assistant WebSocket connection and yield (sock, recv_buf)."""
     parsed = urllib.parse.urlparse(base_url.rstrip("/"))
     use_tls = parsed.scheme == "https"
     host = parsed.hostname
     if not host:
-        return _load_cached_lovelace(cache_path)
+        raise ValueError(f"Invalid HA base_url: {base_url!r}")
     port = parsed.port or (443 if use_tls else 80)
     ws_path = (parsed.path.rstrip("/") or "") + "/api/websocket"
 
@@ -191,28 +185,7 @@ def fetch_lovelace_config(
             if auth_resp.get("type") != "auth_ok":
                 raise RuntimeError(f"WS auth failed: {auth_resp.get('message', auth_resp)}")
 
-        cmd: Dict[str, Any] = {"id": 1, "type": "lovelace/config"}
-        if url_path and url_path not in ("default", "lovelace"):
-            cmd["url_path"] = url_path
-        _ws_send_text(sock, json.dumps(cmd))
-
-        while True:
-            resp = json.loads(_ws_recv_message(sock, recv_buf))
-            if resp.get("id") == 1:
-                if not resp.get("success"):
-                    raise RuntimeError(f"lovelace/config error: {resp.get('error')}")
-                cfg = resp.get("result", {})
-                try:
-                    common.atomic_write_text(cache_path, json.dumps(cfg))
-                except Exception as exc:
-                    logger.warning("Failed to write Lovelace cache '%s': %s", cache_path, exc)
-                return cfg
-    except Exception as exc:
-        cached = _load_cached_lovelace(cache_path)
-        if cached is not None:
-            logger.warning("Lovelace WS failed (%s) - using cached config", exc)
-            return cached
-        raise
+        yield sock, recv_buf
     finally:
         for s in (sock, raw_sock):
             if s is not None:
@@ -220,6 +193,47 @@ def fetch_lovelace_config(
                     s.close()
                 except Exception:
                     pass
+
+
+def fetch_lovelace_config(
+    base_url: str,
+    token: str,
+    url_path: str = "kindle-dashboard",
+    timeout: float = 6.0,
+    cache_path: str = LOVELACE_CACHE,
+) -> Optional[Dict[str, Any]]:
+    """Fetch Lovelace dashboard config via HA WebSocket API with atomic cache fallback."""
+    if not base_url or not token:
+        return _load_cached_lovelace(cache_path)
+
+    parsed = urllib.parse.urlparse(base_url.rstrip("/"))
+    if not parsed.hostname:
+        return _load_cached_lovelace(cache_path)
+
+    try:
+        with _ws_session(base_url, token, timeout=timeout) as (sock, recv_buf):
+            cmd: Dict[str, Any] = {"id": 1, "type": "lovelace/config"}
+            if url_path and url_path not in ("default", "lovelace"):
+                cmd["url_path"] = url_path
+            _ws_send_text(sock, json.dumps(cmd))
+
+            while True:
+                resp = json.loads(_ws_recv_message(sock, recv_buf))
+                if resp.get("id") == 1:
+                    if not resp.get("success"):
+                        raise RuntimeError(f"lovelace/config error: {resp.get('error')}")
+                    cfg = resp.get("result", {})
+                    try:
+                        common.atomic_write_text(cache_path, json.dumps(cfg))
+                    except Exception as exc:
+                        logger.warning("Failed to write Lovelace cache '%s': %s", cache_path, exc)
+                    return cfg
+    except Exception as exc:
+        cached = _load_cached_lovelace(cache_path)
+        if cached is not None:
+            logger.warning("Lovelace WS failed (%s) - using cached config", exc)
+            return cached
+        raise
 
 
 def _auth_headers(token: str) -> Dict[str, str]:
@@ -384,3 +398,114 @@ def fire_event(
     resp = _SESSION.post(url, headers=_auth_headers(token), json=event_data, timeout=timeout)
     resp.raise_for_status()
     return int(resp.status_code)
+
+
+def resolve_image_url(base_url: str, raw_url: str) -> Tuple[str, bool]:
+    """Resolve a card image URL/path against HA base_url.
+
+    Returns (resolved_url, is_ha_origin). Only HA-origin URLs should receive
+    the Home Assistant Bearer token.
+    """
+    raw = str(raw_url or "").strip()
+    if not raw:
+        return "", False
+
+    base = str(base_url or "").strip().rstrip("/")
+    parsed_raw = urllib.parse.urlparse(raw)
+    if parsed_raw.scheme in ("http", "https"):
+        if not parsed_raw.netloc:
+            return "", False
+        is_ha = False
+        if base:
+            parsed_base = urllib.parse.urlparse(base)
+            is_ha = (
+                parsed_raw.scheme.lower() == parsed_base.scheme.lower()
+                and parsed_raw.netloc.lower() == parsed_base.netloc.lower()
+            )
+        return raw, is_ha
+
+    if raw.startswith("/") and base:
+        return f"{base}{raw}", True
+
+    return "", False
+
+
+def fetch_image(
+    base_url: str,
+    token: str,
+    image_url: str,
+    timeout: float = 6.0,
+    max_bytes: int = IMAGE_MAX_BYTES,
+) -> bytes:
+    """Fetch raw image bytes from Home Assistant or an external HTTP(S) URL."""
+    url, is_ha = resolve_image_url(base_url, image_url)
+    if not url:
+        raise ValueError(f"Unsupported or empty image URL: {image_url!r}")
+
+    headers: Dict[str, str] = {}
+    if is_ha and token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    resp = _SESSION.get(url, headers=headers, timeout=timeout, stream=True)
+    try:
+        resp.raise_for_status()
+        cl_raw = resp.headers.get("Content-Length")
+        if cl_raw is not None:
+            try:
+                if int(cl_raw) > max_bytes:
+                    raise ValueError(f"Image exceeds max size ({cl_raw} > {max_bytes} bytes)")
+            except ValueError as exc:
+                if "exceeds max size" in str(exc):
+                    raise
+
+        buf = bytearray()
+        for chunk in resp.iter_content(chunk_size=16384):
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise ValueError(f"Image exceeds max size ({max_bytes} bytes)")
+        if not buf:
+            raise ValueError("Empty image response")
+        return bytes(buf)
+    finally:
+        resp.close()
+
+
+def render_template(
+    base_url: str,
+    token: str,
+    template: str,
+    timeout: float = 5.0,
+) -> str:
+    """Render a Jinja2 template via Home Assistant WebSocket render_template API.
+
+    Uses the WebSocket API rather than POST /api/template so non-admin Home
+    Assistant users (such as kiosk/Kindle dashboard tokens) can render
+    Lovelace markdown card templates.
+    """
+    if not base_url or not token:
+        raise ValueError("Missing HA_URL or HA_TOKEN")
+    with _ws_session(base_url, token, timeout=timeout) as (sock, recv_buf):
+        cmd = {
+            "id": 1,
+            "type": "render_template",
+            "template": template,
+            "report_errors": True,
+        }
+        _ws_send_text(sock, json.dumps(cmd))
+        while True:
+            resp = json.loads(_ws_recv_message(sock, recv_buf))
+            if resp.get("id") != 1:
+                continue
+            rtype = resp.get("type")
+            if rtype == "result":
+                if not resp.get("success"):
+                    raise RuntimeError(f"render_template error: {resp.get('error')}")
+                continue
+            if rtype == "event":
+                ev = resp.get("event") or {}
+                if ev.get("error"):
+                    raise RuntimeError(f"render_template error: {ev.get('error')}")
+                val = ev.get("result")
+                return "" if val is None else str(val)

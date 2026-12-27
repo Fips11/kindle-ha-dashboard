@@ -47,16 +47,23 @@ if [ -f "$CFG_FILE" ]; then
     # shellcheck source=/dev/null
     . "$CFG_FILE"
 fi
+if [ -f /mnt/us/.eink-sdk/control/activate ]; then
+    if [ ! -f /var/run/eink-sdk/.active ] || [ ! -f /var/run/eink-sdk/usr/bin/fbink ]; then
+        /bin/sh /mnt/us/.eink-sdk/control/activate >>"$LOG_FILE" 2>&1 || true
+    fi
+fi
 HA_PROBE_URL="${HA_PROBE_URL:-${HA_URL%/}/}"
 
 detect_tools() {
-    for _cand in "$FBINK_BIN" /mnt/us/usbnet/bin/fbink /usr/bin/fbink /mnt/us/bin/fbink /mnt/us/libkh/bin/fbink "$(command -v fbink 2>/dev/null || true)"; do
-        if [ -n "$_cand" ] && [ -x "$_cand" ]; then
-            if ! "$_cand" -v 2>&1 | grep -q "Image=No"; then
-                FBINK="$_cand"
-                break
+    for _cand in "$FBINK_BIN" /var/run/eink-sdk/usr/bin/fbink /mnt/us/.eink-sdk/usr/bin/fbink /mnt/us/usbnet/bin/fbink /usr/bin/fbink /mnt/us/bin/fbink /mnt/us/libkh/bin/fbink "$(command -v fbink 2>/dev/null || true)"; do
+        if [ -n "$_cand" ] && [ -f "$_cand" ]; then
+            if [ -x "$_cand" ] || "$_cand" -v >/dev/null 2>&1; then
+                if ! "$_cand" -v 2>&1 | grep -q "Image=No"; then
+                    FBINK="$_cand"
+                    break
+                fi
+                [ -z "$FBINK" ] && FBINK="$_cand"
             fi
-            [ -z "$FBINK" ] && FBINK="$_cand"
         fi
     done
     FBINK="${FBINK:-/mnt/us/usbnet/bin/fbink}"
