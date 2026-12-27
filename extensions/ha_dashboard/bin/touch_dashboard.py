@@ -55,12 +55,14 @@ EXIT_SWITCH_TO_INTERACTIVE = 10
 TELEMETRY_EVENT = "kindle_ha_dashboard_telemetry"
 COVER_EVENT = "kindle_ha_dashboard_cover"
 GESTURE_EVENT = "kindle_ha_dashboard_gesture"
-SW_VERSION = "1.13.0"
+SW_VERSION = "1.14.0"
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
 IMAGE_CACHE_TTL = 60.0
 IMAGE_CACHE_MAX_ENTRIES = 12
+MARKDOWN_CACHE_TTL = 60.0
+MARKDOWN_CACHE_MAX_ENTRIES = 24
 STATUS_CACHE_TTL_SEC = 10.0
 NET_REFRESH_INTERVAL_SEC = 30.0
 
@@ -264,6 +266,7 @@ class TouchDashboardApp:
         self.states: Dict[str, Dict[str, Any]] = {}
         self.history_cache: Dict[Tuple[int, int, Tuple[str, ...]], Tuple[float, Dict[str, List[Tuple[float, float]]]]] = {}
         self.image_cache: Dict[str, Tuple[float, bytes]] = {}
+        self.markdown_cache: Dict[str, Tuple[float, str]] = {}
         self.chart_hours: Dict[str, int] = {}
         self.hit_boxes: List[eink_renderer.HitBox] = []
         self.last_action = i18n.t(self.ui_lang, "ready")
@@ -391,6 +394,18 @@ class TouchDashboardApp:
             for k, _ in ordered[:excess]:
                 del self.image_cache[k]
 
+    def _prune_markdown_cache(self, now: float) -> None:
+        """Evict expired entries and enforce bounded RAM cache size for markdown templates."""
+        expired = [k for k, (ts, _) in self.markdown_cache.items() if (now - ts) >= MARKDOWN_CACHE_TTL]
+        for k in expired:
+            del self.markdown_cache[k]
+
+        if len(self.markdown_cache) > MARKDOWN_CACHE_MAX_ENTRIES:
+            ordered = sorted(self.markdown_cache.items(), key=lambda item: item[1][0])
+            excess = len(self.markdown_cache) - MARKDOWN_CACHE_MAX_ENTRIES
+            for k, _ in ordered[:excess]:
+                del self.markdown_cache[k]
+
     def load_data(
         self,
         force_config: bool = False,
@@ -442,6 +457,7 @@ class TouchDashboardApp:
 
         self.load_view_history(force=force_history)
         self.load_view_images(force=force_history)
+        self.load_view_markdown(force=force_history)
 
     def load_view_history(self, force: bool = False) -> Dict[str, List[Tuple[float, float]]]:
         """Fetch or reuse TTL-cached history for all chart cards in the active view."""
@@ -511,6 +527,37 @@ class TouchDashboardApp:
                 if cached:
                     images[url] = cached[1]
         return images
+
+    def load_view_markdown(self, force: bool = False) -> Dict[str, str]:
+        """Render or reuse TTL-cached Jinja2 templates for markdown cards in active view."""
+        if not self.views:
+            return {}
+        view = self.views[self.view_idx]
+        templates = eink_renderer.collect_view_markdown_templates(view)
+        if not templates:
+            return {}
+
+        rendered: Dict[str, str] = {}
+        now = time.time()
+        self._prune_markdown_cache(now)
+        base_url = self.cfg.get("HA_URL", "")
+        token = self.cfg.get("HA_TOKEN", "")
+
+        for tpl in templates:
+            cached = self.markdown_cache.get(tpl)
+            if not force and cached and (now - cached[0]) < MARKDOWN_CACHE_TTL:
+                rendered[tpl] = cached[1]
+                continue
+            try:
+                out = ha_client.render_template(base_url, token, tpl)
+                self.markdown_cache[tpl] = (now, out)
+                self._prune_markdown_cache(now)
+                rendered[tpl] = out
+            except Exception as exc:
+                self.logger.warning("Markdown template render failed: %s", exc)
+                if cached:
+                    rendered[tpl] = cached[1]
+        return rendered
 
     def _normalize_ui_lang(self, lang: str) -> str:
         return i18n.normalize_lang(lang)
@@ -966,6 +1013,7 @@ class TouchDashboardApp:
         }
         hist_map = self.load_view_history(force=False)
         img_map = self.load_view_images(force=False)
+        md_map = self.load_view_markdown(force=False)
         self.renderer.render_view(
             out_path=out_path,
             views=self.views,
@@ -978,6 +1026,7 @@ class TouchDashboardApp:
             ha_sync_str=self.ha_sync_str,
             show_controls=False,
             images_map=img_map,
+            markdown_map=md_map,
         )
         cmd = [
             self.fbink_bin,
@@ -1078,6 +1127,7 @@ class TouchDashboardApp:
         else:
             hist_map = self.load_view_history(force=False)
             img_map = self.load_view_images(force=False)
+            md_map = self.load_view_markdown(force=False)
             self.hit_boxes = self.renderer.render_view(
                 out_path=out_path,
                 views=self.views,
@@ -1090,6 +1140,7 @@ class TouchDashboardApp:
                 ha_sync_str=self.ha_sync_str,
                 show_controls=self.show_controls,
                 images_map=img_map,
+                markdown_map=md_map,
             )
 
         if not flash:

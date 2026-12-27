@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import logging
 import math
+import re
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -245,6 +246,185 @@ def collect_view_picture_urls(view: Dict[str, Any], states: Dict[str, Dict[str, 
     return urls
 
 
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
+_MD_TABLE_SEP_1COL_RE = re.compile(r"^\s*\|\s*:?-{2,}:?\s*\|\s*$")
+_MD_HR_RE = re.compile(r"^\s*(?:-\s*){3,}$|^\s*(?:\*\s*){3,}$|^\s*(?:_\s*){3,}$")
+_MD_HEADING_RE = re.compile(r"^\s*(#{1,6})\s+(.*)$")
+_MD_UL_RE = re.compile(r"^\s*[-*+]\s+(.*)$")
+_MD_OL_RE = re.compile(r"^\s*(\d+\.)\s+(.*)$")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_MD_CODE_RE = re.compile(r"`([^`]+)`")
+_MD_STRIKE_RE = re.compile(r"~~([^~]+)~~")
+_MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*|__([^_]+)__")
+_MD_ITALIC_RE = re.compile(r"(?<!\w)\*([^*]+)\*(?!\w)|(?<!\w)_([^_]+)_(?!\w)")
+
+
+def has_jinja_template(text: Any) -> bool:
+    """Return True if text contains Home Assistant Jinja2 template delimiters."""
+    if not isinstance(text, str):
+        return False
+    return "{{" in text or "{%" in text or "{#" in text
+
+
+def collect_view_markdown_templates(view: Dict[str, Any]) -> List[str]:
+    """Return deduplicated list of Jinja2 template strings from markdown cards in view."""
+    templates: List[str] = []
+    seen = set()
+    for card in iter_leaf_cards(flatten_view_cards(view)):
+        if card.get("type", "") != "markdown":
+            continue
+        for field in ("content", "title"):
+            raw = card.get(field)
+            if has_jinja_template(raw) and raw not in seen:
+                seen.add(raw)
+                templates.append(raw)
+    return templates
+
+
+def _resolve_markdown_text(raw: Any, markdown_map: Optional[Dict[str, str]]) -> str:
+    """Resolve a markdown card field against pre-rendered template results."""
+    if raw is None:
+        return ""
+    s = str(raw)
+    if markdown_map and s in markdown_map:
+        return str(markdown_map[s])
+    return s
+
+
+def _split_pipe_row(line: str) -> List[str]:
+    """Split a GFM table row into stripped cell strings."""
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        s = s[:-1]
+    return [cell.strip() for cell in s.split("|")]
+
+
+def _parse_table_alignments(sep_line: str) -> List[str]:
+    """Parse GFM table separator cells into 'left', 'center', or 'right'."""
+    aligns: List[str] = []
+    for cell in _split_pipe_row(sep_line):
+        c = cell.strip()
+        left = c.startswith(":")
+        right = c.endswith(":")
+        if left and right:
+            aligns.append("center")
+        elif right:
+            aligns.append("right")
+        else:
+            aligns.append("left")
+    return aligns
+
+
+def _parse_markdown_inline(text: str) -> List[Tuple[str, bool]]:
+    """Parse inline Markdown into a list of (text, is_bold) runs."""
+    s = _MD_LINK_RE.sub(r"\1", text)
+    s = _MD_CODE_RE.sub(r"\1", s)
+    s = _MD_STRIKE_RE.sub(r"\1", s)
+    runs: List[Tuple[str, bool]] = []
+    pos = 0
+    for m in _MD_BOLD_RE.finditer(s):
+        if m.start() > pos:
+            plain = _MD_ITALIC_RE.sub(lambda im: im.group(1) or im.group(2) or "", s[pos:m.start()])
+            if plain:
+                runs.append((plain, False))
+        bold_txt = m.group(1) if m.group(1) is not None else (m.group(2) or "")
+        bold_txt = _MD_ITALIC_RE.sub(lambda im: im.group(1) or im.group(2) or "", bold_txt)
+        if bold_txt:
+            runs.append((bold_txt, True))
+        pos = m.end()
+    if pos < len(s):
+        tail = _MD_ITALIC_RE.sub(lambda im: im.group(1) or im.group(2) or "", s[pos:])
+        if tail:
+            runs.append((tail, False))
+    return runs or [("", False)]
+
+
+def _parse_markdown_blocks(text: str) -> List[Dict[str, Any]]:
+    """Parse Markdown text into structured blocks (tables, headings, lists, rules, paragraphs)."""
+    lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks: List[Dict[str, Any]] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped:
+            i += 1
+            continue
+
+        # GFM pipe table: header row + separator row
+        if (
+            "|" in line
+            and i + 1 < n
+            and (_MD_TABLE_SEP_RE.match(lines[i + 1]) or _MD_TABLE_SEP_1COL_RE.match(lines[i + 1]))
+        ):
+            header_cells = _split_pipe_row(line)
+            aligns = _parse_table_alignments(lines[i + 1])
+            n_cols = max(len(header_cells), len(aligns))
+            while len(aligns) < n_cols:
+                aligns.append("left")
+            while len(header_cells) < n_cols:
+                header_cells.append("")
+            header = header_cells if any(c.strip() for c in header_cells) else None
+            rows: List[List[str]] = []
+            i += 2
+            while i < n and "|" in lines[i] and lines[i].strip():
+                row_cells = _split_pipe_row(lines[i])
+                while len(row_cells) < n_cols:
+                    row_cells.append("")
+                rows.append(row_cells[:n_cols])
+                i += 1
+            blocks.append({
+                "kind": "table",
+                "alignments": aligns[:n_cols],
+                "header": header,
+                "rows": rows,
+            })
+            continue
+
+        if _MD_HR_RE.match(stripped):
+            blocks.append({"kind": "hr"})
+            i += 1
+            continue
+
+        m_h = _MD_HEADING_RE.match(line)
+        if m_h:
+            blocks.append({
+                "kind": "heading",
+                "level": len(m_h.group(1)),
+                "text": m_h.group(2).strip(),
+            })
+            i += 1
+            continue
+
+        m_ul = _MD_UL_RE.match(line)
+        if m_ul:
+            blocks.append({
+                "kind": "list_item",
+                "bullet": "•",
+                "text": m_ul.group(1).strip(),
+            })
+            i += 1
+            continue
+
+        m_ol = _MD_OL_RE.match(line)
+        if m_ol:
+            blocks.append({
+                "kind": "list_item",
+                "bullet": m_ol.group(1),
+                "text": m_ol.group(2).strip(),
+            })
+            i += 1
+            continue
+
+        blocks.append({"kind": "paragraph", "text": stripped})
+        i += 1
+
+    return blocks
+
+
 def _parse_aspect_ratio(raw: Any) -> Optional[float]:
     """Parse Lovelace aspect_ratio ('16:9', '4:3', '50%', or float) into height/width ratio."""
     if raw is None:
@@ -442,6 +622,7 @@ class EinkDashboardRenderer:
         ha_sync_str: str,
         show_controls: bool = True,
         images_map: Optional[Dict[str, bytes]] = None,
+        markdown_map: Optional[Dict[str, str]] = None,
     ) -> List[HitBox]:
         """Render view_idx atomically to out_path and return list of touch hit-boxes."""
         img = Image.new("L", (self.width, self.height), 255)
@@ -515,6 +696,7 @@ class EinkDashboardRenderer:
             chart_hours_overrides=chart_hours_overrides,
             hit_boxes=hit_boxes,
             images_map=images_map or {},
+            markdown_map=markdown_map or {},
             leaf_counter=[0],
             is_top_level=True,
         )
@@ -564,7 +746,12 @@ class EinkDashboardRenderer:
             return any(self._card_contains_flex_block(c) for c in (card.get("cards") or []) if isinstance(c, dict))
         return False
 
-    def _estimate_card_min_height(self, card: Dict[str, Any], width_px: int) -> int:
+    def _estimate_card_min_height(
+        self,
+        card: Dict[str, Any],
+        width_px: int,
+        markdown_map: Optional[Dict[str, str]] = None,
+    ) -> int:
         """Estimate minimum vertical space (including bottom gap) required by a card."""
         if not isinstance(card, dict):
             return 0
@@ -577,6 +764,27 @@ class EinkDashboardRenderer:
                 return 0
             hdr_h = self._sy(32) if card.get("title") else self._sy(8)
             return hdr_h + len(items) * self._sy(28) + self._sy(16) + self._sy(10)
+        if ctype == "markdown":
+            title_txt = _resolve_markdown_text(card.get("title"), markdown_map).strip()
+            content_txt = _resolve_markdown_text(card.get("content"), markdown_map)
+            blocks = _parse_markdown_blocks(content_txt)
+            if not blocks and not title_txt:
+                return 0
+            text_only = bool(card.get("text_only"))
+            hdr_h = self._sy(32) if (title_txt and not text_only) else self._sy(8)
+            body_h = 0
+            for blk in blocks:
+                kind = blk["kind"]
+                if kind == "table":
+                    n_rows = len(blk["rows"]) + (1 if blk["header"] else 0)
+                    body_h += n_rows * self._sy(28)
+                elif kind == "heading":
+                    body_h += self._sy(26)
+                elif kind == "hr":
+                    body_h += self._sy(10)
+                else:
+                    body_h += self._sy(22)
+            return hdr_h + max(self._sy(28), body_h) + self._sy(16) + self._sy(10)
         if ctype == "glance":
             items = card.get("entities") or []
             if not items:
@@ -601,10 +809,10 @@ class EinkDashboardRenderer:
                 return 0
             gap_x = self._sx(14)
             col_w = max(self._sx(80), (width_px - gap_x * (len(sub) - 1)) // len(sub))
-            return max(self._estimate_card_min_height(c, col_w) for c in sub)
+            return max(self._estimate_card_min_height(c, col_w, markdown_map) for c in sub)
         if ctype == "vertical-stack":
             sub = [c for c in (card.get("cards") or []) if isinstance(c, dict)]
-            return sum(self._estimate_card_min_height(c, width_px) for c in sub)
+            return sum(self._estimate_card_min_height(c, width_px, markdown_map) for c in sub)
         if ctype == "grid":
             sub = [c for c in (card.get("cards") or []) if isinstance(c, dict)]
             if not sub:
@@ -615,11 +823,16 @@ class EinkDashboardRenderer:
             total = 0
             for idx_r in range(0, len(sub), cols):
                 row = sub[idx_r:idx_r + cols]
-                total += max(self._estimate_card_min_height(c, col_w) for c in row)
+                total += max(self._estimate_card_min_height(c, col_w, markdown_map) for c in row)
             return total
         return 0
 
-    def _estimate_remaining_nonblock_height(self, rem_cards: Sequence[Dict[str, Any]], width_px: int) -> int:
+    def _estimate_remaining_nonblock_height(
+        self,
+        rem_cards: Sequence[Dict[str, Any]],
+        width_px: int,
+        markdown_map: Optional[Dict[str, str]] = None,
+    ) -> int:
         """Estimate vertical space needed by trailing non-flex cards so charts/pictures don't crowd them out."""
         total = 0
         pending_t = 0
@@ -653,7 +866,7 @@ class EinkDashboardRenderer:
                 continue
             flush_counts()
             if not self._card_contains_flex_block(rc):
-                total += self._estimate_card_min_height(rc, width_px)
+                total += self._estimate_card_min_height(rc, width_px, markdown_map)
         flush_counts()
         return total
 
@@ -673,6 +886,7 @@ class EinkDashboardRenderer:
         images_map: Dict[str, bytes],
         leaf_counter: List[int],
         is_top_level: bool = True,
+        markdown_map: Optional[Dict[str, str]] = None,
     ) -> int:
         """Render a sequence of Lovelace cards (including multi-column stacks/grids) within [x0, x1] x [y, max_y]."""
         area_w = x1 - x0
@@ -747,6 +961,7 @@ class EinkDashboardRenderer:
                     images_map=images_map,
                     leaf_counter=leaf_counter,
                     is_top_level=False,
+                    markdown_map=markdown_map,
                 )
                 if col_end > end_y:
                     end_y = col_end
@@ -785,7 +1000,7 @@ class EinkDashboardRenderer:
                 sub_cards = [c for c in (card.get("cards") or []) if isinstance(c, dict)]
                 if sub_cards:
                     rem_blocks = sum(1 for rc in rem_cards if self._card_contains_flex_block(rc))
-                    reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w)
+                    reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w, markdown_map)
                     if is_last_card:
                         row_max_y = max_y
                     elif rem_blocks > 0:
@@ -799,7 +1014,7 @@ class EinkDashboardRenderer:
             if ctype == "vertical-stack":
                 sub_cards = [c for c in (card.get("cards") or []) if isinstance(c, dict)]
                 if sub_cards:
-                    reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w)
+                    reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w, markdown_map)
                     stack_max_y = max_y if is_last_card else min(max_y, max(y + self._sy(120), max_y - reserved_below))
                     y = self._render_card_list(
                         img=img,
@@ -816,6 +1031,7 @@ class EinkDashboardRenderer:
                         images_map=images_map,
                         leaf_counter=leaf_counter,
                         is_top_level=False,
+                        markdown_map=markdown_map,
                     )
                 continue
 
@@ -824,7 +1040,7 @@ class EinkDashboardRenderer:
                 if sub_cards:
                     cols = max(1, int(card.get("columns") or 2))
                     rows_list = [sub_cards[i:i + cols] for i in range(0, len(sub_cards), cols)]
-                    reserved_after_grid = self._estimate_remaining_nonblock_height(rem_cards, area_w)
+                    reserved_after_grid = self._estimate_remaining_nonblock_height(rem_cards, area_w, markdown_map)
                     rem_blocks_after_grid = sum(1 for rc in rem_cards if self._card_contains_flex_block(rc))
                     for r_idx, row_cards in enumerate(rows_list):
                         if y >= max_y - self._sy(24):
@@ -835,7 +1051,7 @@ class EinkDashboardRenderer:
                         )
                         total_rem_blocks = rem_blocks_in_grid + rem_blocks_after_grid
                         rem_nonblock_in_grid = sum(
-                            max(self._estimate_card_min_height(c, area_w // cols) for c in rr)
+                            max(self._estimate_card_min_height(c, area_w // cols, markdown_map) for c in rr)
                             for rr in rem_rows
                             if not any(self._card_contains_flex_block(c) for c in rr)
                         )
@@ -870,9 +1086,15 @@ class EinkDashboardRenderer:
                     is_last_card=(is_last_card and is_top_level),
                     x0=x0, x1=x1,
                 )
+            elif ctype == "markdown":
+                y = self._draw_markdown_card(
+                    draw, y, max_y, card, markdown_map or {},
+                    is_last_card=(is_last_card and is_top_level),
+                    x0=x0, x1=x1,
+                )
             elif is_chart_card(card):
                 rem_blocks = sum(1 for rc in rem_cards if self._card_contains_flex_block(rc))
-                reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w)
+                reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w, markdown_map)
                 y = self._draw_chart_card(
                     draw,
                     y,
@@ -891,7 +1113,7 @@ class EinkDashboardRenderer:
                 )
             elif is_picture_card(card):
                 rem_blocks = sum(1 for rc in rem_cards if self._card_contains_flex_block(rc))
-                reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w)
+                reserved_below = self._estimate_remaining_nonblock_height(rem_cards, area_w, markdown_map)
                 y = self._draw_picture_card(
                     img,
                     draw,
@@ -1361,6 +1583,282 @@ class EinkDashboardRenderer:
             if domain in TOGGLE_DOMAINS and eid:
                 hit_boxes.append(("entity_toggle", (x0, cy, x1, cy + row_h), eid))
             cy += row_h
+
+        return y + h + self._sy(10)
+
+    def _measure_inline_runs(
+        self,
+        draw: ImageDraw.ImageDraw,
+        runs: Sequence[Tuple[str, bool]],
+        reg_font: Any,
+        bold_font: Any,
+    ) -> float:
+        """Measure total pixel width of inline (text, is_bold) runs."""
+        return sum(draw.textlength(txt, font=(bold_font if is_b else reg_font)) for txt, is_b in runs if txt)
+
+    def _draw_inline_runs(
+        self,
+        draw: ImageDraw.ImageDraw,
+        x: float,
+        y: float,
+        runs: Sequence[Tuple[str, bool]],
+        max_w: float,
+        reg_font: Any,
+        bold_font: Any,
+        reg_fill: int = 40,
+        bold_fill: int = 0,
+        align: str = "left",
+    ) -> None:
+        """Draw inline (text, is_bold) runs within max_w, truncating cleanly if needed."""
+        total_w = self._measure_inline_runs(draw, runs, reg_font, bold_font)
+        if total_w <= max_w:
+            if align == "right":
+                cx = x + max_w - total_w
+            elif align == "center":
+                cx = x + (max_w - total_w) / 2.0
+            else:
+                cx = x
+            for txt, is_b in runs:
+                if not txt:
+                    continue
+                font = bold_font if is_b else reg_font
+                fill = bold_fill if is_b else reg_fill
+                draw.text((cx, y), txt, font=font, fill=fill)
+                cx += draw.textlength(txt, font=font)
+            return
+
+        # Truncate while preserving leading run styles as much as possible
+        plain_all = "".join(t for t, _ in runs)
+        all_bold = all(is_b for t, is_b in runs if t)
+        font = bold_font if all_bold else reg_font
+        fill = bold_fill if all_bold else reg_fill
+        fit = truncate_px(draw, plain_all, font, max_w)
+        fw = draw.textlength(fit, font=font)
+        if align == "right":
+            cx = x + max_w - fw
+        elif align == "center":
+            cx = x + (max_w - fw) / 2.0
+        else:
+            cx = x
+        draw.text((cx, y), fit, font=font, fill=fill)
+
+    def _wrap_inline_runs(
+        self,
+        draw: ImageDraw.ImageDraw,
+        runs: Sequence[Tuple[str, bool]],
+        max_w: float,
+        reg_font: Any,
+        bold_font: Any,
+    ) -> List[List[Tuple[str, bool]]]:
+        """Word-wrap inline (text, is_bold) runs into lines fitting inside max_w."""
+        tokens: List[Tuple[str, bool]] = []
+        for txt, is_b in runs:
+            for part in re.findall(r"\S+|\s+", txt):
+                tokens.append((part, is_b))
+        if not tokens:
+            return [[("", False)]]
+
+        lines: List[List[Tuple[str, bool]]] = []
+        cur: List[Tuple[str, bool]] = []
+        cur_w = 0.0
+        for tok, is_b in tokens:
+            font = bold_font if is_b else reg_font
+            tw = draw.textlength(tok, font=font)
+            if not cur and tok.isspace():
+                continue
+            if cur and cur_w + tw > max_w:
+                while cur and cur[-1][0].isspace():
+                    cur.pop()
+                if cur:
+                    lines.append(cur)
+                cur = []
+                cur_w = 0.0
+                if tok.isspace():
+                    continue
+            cur.append((tok, is_b))
+            cur_w += tw
+        while cur and cur[-1][0].isspace():
+            cur.pop()
+        if cur:
+            lines.append(cur)
+        return lines or [[("", False)]]
+
+    def _draw_markdown_card(
+        self,
+        draw: ImageDraw.ImageDraw,
+        y: int,
+        max_y: int,
+        card: Dict[str, Any],
+        markdown_map: Dict[str, str],
+        is_last_card: bool = False,
+        x0: Optional[int] = None,
+        x1: Optional[int] = None,
+    ) -> int:
+        """Draw a Lovelace Markdown card (supports GFM tables, headings, lists, rules, bold)."""
+        title_txt = _resolve_markdown_text(card.get("title"), markdown_map).strip()
+        content_txt = _resolve_markdown_text(card.get("content"), markdown_map)
+        blocks = _parse_markdown_blocks(content_txt)
+        if not blocks and not title_txt:
+            return y
+
+        text_only = bool(card.get("text_only"))
+        x0 = self._sx(20) if x0 is None else x0
+        x1 = self.width - self._sx(20) if x1 is None else x1
+        card_w = x1 - x0
+        pad_x = self._sx(10)
+        inner_x0 = x0 + pad_x
+        inner_w = max(self._sx(40), card_w - 2 * pad_x)
+        bw2 = self._s(2)
+
+        has_hdr = bool(title_txt) and not text_only
+        hdr_h = self._sy(32) if has_hdr else self._sy(8)
+        avail_body_h = max(0, max_y - y - hdr_h - self._sy(14))
+        if avail_body_h < self._sy(18) and not has_hdr:
+            return y
+
+        # Expand row height cleanly when the card is a single table at the bottom of the view
+        single_table = len(blocks) == 1 and blocks[0]["kind"] == "table"
+        table_row_h = self._sy(28)
+        if single_table:
+            tbl = blocks[0]
+            total_rows = len(tbl["rows"]) + (1 if tbl["header"] else 0)
+            if is_last_card and total_rows > 0 and avail_body_h >= total_rows * table_row_h:
+                expanded = avail_body_h // total_rows
+                table_row_h = max(table_row_h, min(self._sy(44), expanded))
+
+        line_h = self._sy(22)
+        h_line_h = self._sy(26)
+        hr_h = self._sy(10)
+
+        # Pre-layout renderable items so we know exact card height before drawing the border
+        layout_items: List[Tuple[str, int, Any]] = []
+        used_h = 0
+        for blk in blocks:
+            kind = blk["kind"]
+            if kind == "table":
+                aligns = blk["alignments"]
+                all_rows: List[Tuple[List[str], bool]] = []
+                if blk["header"]:
+                    all_rows.append((blk["header"], True))
+                for r in blk["rows"]:
+                    all_rows.append((r, False))
+                for r_idx, (cells, is_hdr_row) in enumerate(all_rows):
+                    if used_h + table_row_h > avail_body_h:
+                        break
+                    is_last_row = r_idx == len(all_rows) - 1
+                    layout_items.append(("table_row", table_row_h, (cells, aligns, is_hdr_row, is_last_row)))
+                    used_h += table_row_h
+            elif kind == "hr":
+                if used_h + hr_h > avail_body_h:
+                    break
+                layout_items.append(("hr", hr_h, None))
+                used_h += hr_h
+            elif kind == "heading":
+                font_h = self.f_sec if blk["level"] <= 2 else self.f_row_val
+                runs = [(blk["text"], True)]
+                wrapped = self._wrap_inline_runs(draw, runs, inner_w, font_h, font_h)
+                for wline in wrapped:
+                    if used_h + h_line_h > avail_body_h:
+                        break
+                    layout_items.append(("heading_line", h_line_h, (wline, font_h)))
+                    used_h += h_line_h
+            elif kind == "list_item":
+                bullet = f"{blk['bullet']} "
+                bw_px = draw.textlength(bullet, font=self.f_row_val)
+                runs = _parse_markdown_inline(blk["text"])
+                wrapped = self._wrap_inline_runs(draw, runs, max(self._sx(30), inner_w - bw_px), self.f_row, self.f_row_val)
+                for l_idx, wline in enumerate(wrapped):
+                    if used_h + line_h > avail_body_h:
+                        break
+                    layout_items.append(("list_line", line_h, (bullet if l_idx == 0 else "", bw_px, wline)))
+                    used_h += line_h
+            else:
+                runs = _parse_markdown_inline(blk["text"])
+                wrapped = self._wrap_inline_runs(draw, runs, inner_w, self.f_row, self.f_row_val)
+                for wline in wrapped:
+                    if used_h + line_h > avail_body_h:
+                        break
+                    layout_items.append(("para_line", line_h, wline))
+                    used_h += line_h
+
+        h = hdr_h + used_h + self._sy(8)
+        if not text_only:
+            draw.rectangle([x0, y, x1, y + h], fill=255, outline=0, width=bw2)
+        cy = y + self._sy(6)
+        if has_hdr:
+            draw.rectangle([x0, y, x1, y + self._sy(32)], fill=236, outline=0, width=bw2)
+            draw.text(
+                (x0 + self._sx(12), y + self._sy(6)),
+                truncate_px(draw, title_txt, self.f_sec, card_w - self._sx(24)),
+                font=self.f_sec,
+                fill=0,
+            )
+            cy = y + self._sy(36)
+
+        for kind, item_h, payload in layout_items:
+            if kind == "table_row":
+                cells, aligns, is_hdr_row, is_last_row = payload
+                n_cols = max(1, len(cells))
+                text_y = cy + max(self._sy(4), (item_h - self._sy(20)) // 2)
+                if n_cols == 2 and aligns[0] == "left" and aligns[1] == "right":
+                    # Entities-card-like 2-column layout: right value gets up to 68% width
+                    right_runs = _parse_markdown_inline(cells[1])
+                    if is_hdr_row:
+                        right_runs = [(t, True) for t, _ in right_runs]
+                    max_val_w = max(self._sx(40), inner_w * 0.68)
+                    val_w = min(max_val_w, self._measure_inline_runs(draw, right_runs, self.f_row, self.f_row_val))
+                    left_max_w = max(self._sx(24), inner_w - val_w - self._sx(10))
+                    left_runs = _parse_markdown_inline(cells[0])
+                    if is_hdr_row:
+                        left_runs = [(t, True) for t, _ in left_runs]
+                    self._draw_inline_runs(
+                        draw, inner_x0, text_y, left_runs, left_max_w,
+                        self.f_row, self.f_row_val, reg_fill=40, bold_fill=0, align="left",
+                    )
+                    self._draw_inline_runs(
+                        draw, inner_x0 + inner_w - max_val_w, text_y, right_runs, max_val_w,
+                        self.f_row, self.f_row_val, reg_fill=0, bold_fill=0, align="right",
+                    )
+                else:
+                    col_gap = self._sx(8)
+                    col_w = max(self._sx(24), (inner_w - col_gap * (n_cols - 1)) / float(n_cols))
+                    for c_i, cell_txt in enumerate(cells):
+                        cx0 = inner_x0 + c_i * (col_w + col_gap)
+                        runs = _parse_markdown_inline(cell_txt)
+                        if is_hdr_row:
+                            runs = [(t, True) for t, _ in runs]
+                        al = aligns[c_i] if c_i < len(aligns) else "left"
+                        self._draw_inline_runs(
+                            draw, cx0, text_y, runs, col_w,
+                            self.f_row, self.f_row_val, reg_fill=40, bold_fill=0, align=al,
+                        )
+                if is_hdr_row:
+                    draw.line([(inner_x0, cy + item_h - 1), (x1 - pad_x, cy + item_h - 1)], fill=140, width=1)
+                elif not is_last_row:
+                    draw.line([(inner_x0, cy + item_h - 1), (x1 - pad_x, cy + item_h - 1)], fill=220, width=1)
+            elif kind == "hr":
+                ly = cy + item_h // 2
+                draw.line([(inner_x0, ly), (x1 - pad_x, ly)], fill=180, width=1)
+            elif kind == "heading_line":
+                wline, font_h = payload
+                self._draw_inline_runs(
+                    draw, inner_x0, cy + self._sy(2), wline, inner_w,
+                    font_h, font_h, reg_fill=0, bold_fill=0, align="left",
+                )
+            elif kind == "list_line":
+                bullet, bw_px, wline = payload
+                if bullet:
+                    draw.text((inner_x0, cy + self._sy(2)), bullet, font=self.f_row_val, fill=0)
+                self._draw_inline_runs(
+                    draw, inner_x0 + bw_px, cy + self._sy(2), wline, max(self._sx(24), inner_w - bw_px),
+                    self.f_row, self.f_row_val, reg_fill=40, bold_fill=0, align="left",
+                )
+            elif kind == "para_line":
+                self._draw_inline_runs(
+                    draw, inner_x0, cy + self._sy(2), payload, inner_w,
+                    self.f_row, self.f_row_val, reg_fill=40, bold_fill=0, align="left",
+                )
+            cy += item_h
 
         return y + h + self._sy(10)
 
