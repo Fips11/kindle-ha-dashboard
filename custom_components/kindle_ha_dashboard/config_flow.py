@@ -41,9 +41,6 @@ from .coordinator import (
 )
 
 PORT_VALIDATOR = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
-PIN_SELECTOR = selector.TextSelector(
-    selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
-)
 PASSWORD_SELECTOR = selector.TextSelector(
     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
 )
@@ -235,7 +232,7 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
         schema = vol.Schema(
             {
                 vol.Required(CONF_DEVICE, default=default_key): vol.In(options),
-                vol.Optional(CONF_ACCESS_TOKEN, default=""): PIN_SELECTOR,
+                vol.Optional(CONF_ACCESS_TOKEN, default=""): PASSWORD_SELECTOR,
             }
         )
         return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
@@ -272,7 +269,7 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(CONF_HOST): str,
                 vol.Required(CONF_PORT, default=DEFAULT_PORT): PORT_VALIDATOR,
-                vol.Required(CONF_ACCESS_TOKEN): PIN_SELECTOR,
+                vol.Required(CONF_ACCESS_TOKEN): PASSWORD_SELECTOR,
             }
         )
         return self.async_show_form(step_id="manual", data_schema=schema, errors=errors)
@@ -335,7 +332,7 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
                         fallback_name=name,
                     )
 
-        schema = vol.Schema({vol.Required(CONF_ACCESS_TOKEN): PIN_SELECTOR})
+        schema = vol.Schema({vol.Required(CONF_ACCESS_TOKEN): PASSWORD_SELECTOR})
         return self.async_show_form(
             step_id="zeroconf_confirm",
             data_schema=schema,
@@ -452,7 +449,7 @@ class KindleDashboardConfigFlow(ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(CONF_HOST, default=entry.data.get(CONF_HOST, "")): str,
                 vol.Required(CONF_PORT, default=entry.data.get(CONF_PORT, DEFAULT_PORT)): PORT_VALIDATOR,
-                vol.Optional(CONF_ACCESS_TOKEN, default=""): PIN_SELECTOR,
+                vol.Optional(CONF_ACCESS_TOKEN, default=""): PASSWORD_SELECTOR,
             }
         )
         return self.async_show_form(step_id="reconfigure", data_schema=schema, errors=errors)
@@ -626,7 +623,7 @@ class KindleDashboardOptionsFlow(OptionsFlow):
         )
 
         fields: dict[Any, Any] = {
-            vol.Optional(CONF_ACCESS_TOKEN, default=""): PIN_SELECTOR,
+            vol.Optional(CONF_ACCESS_TOKEN, default=""): PASSWORD_SELECTOR,
         }
         if needs_manual_url:
             fields[vol.Required(ATTR_HA_URL, default=suggested_url)] = str

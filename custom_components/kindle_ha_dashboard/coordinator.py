@@ -207,11 +207,12 @@ async def async_pair_kindle_with_pin(
     device_pub_hex = str(data.get("device_pub") or "").strip()
     try:
         client_pub_hex, confirm_ha, expected_confirm_kindle, api_token = (
-            pairing_crypto.client_compute_exchange(
-                pin=norm_pin,
-                device_id=device_id,
-                nonce_hex=nonce_hex,
-                device_pub_hex=device_pub_hex,
+            await hass.async_add_executor_job(
+                pairing_crypto.client_compute_exchange,
+                norm_pin,
+                device_id,
+                nonce_hex,
+                device_pub_hex,
             )
         )
     except ValueError as err:

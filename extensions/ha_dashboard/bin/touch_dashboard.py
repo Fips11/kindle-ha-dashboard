@@ -55,7 +55,7 @@ EXIT_SWITCH_TO_INTERACTIVE = 10
 TELEMETRY_EVENT = "kindle_ha_dashboard_telemetry"
 COVER_EVENT = "kindle_ha_dashboard_cover"
 GESTURE_EVENT = "kindle_ha_dashboard_gesture"
-SW_VERSION = "1.13.0"
+SW_VERSION = "1.13.1"
 
 HISTORY_CACHE_TTL = 60.0
 HISTORY_CACHE_MAX_ENTRIES = 16
